@@ -74,7 +74,8 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
       _artId = id;
       final bytes = await Bridge.call<Uint8List>('mediaArt');
       final glow = bytes == null ? null : await _bakeGlow(bytes);
-      if (mounted) {
+      // Skipped on meanwhile: this is the cover of a song before.
+      if (mounted && id == _artId) {
         setState(() {
           _art = bytes;
           _glow = glow;
@@ -106,8 +107,9 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
     final album = (live?['album'] as String?) ?? '';
     final playing = live?['playing'] == true;
     final dur = ((live?['dur'] ?? 0) as num).toInt();
-    if (live?['pos'] != _lastPos) {
-      _lastPos = live?['pos'];
+    final report = '$title|$artist|${live?['pos']}';
+    if (report != _lastPos) {
+      _lastPos = report;
       _now.value = 0;
     }
     final base = ((live?['pos'] ?? 0) as num).toInt();
@@ -229,9 +231,12 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
                   behavior: HitTestBehavior.opaque,
                   onHorizontalDragUpdate: dur > 0 ? (d) => setState(() => _drag = at(d.localPosition)) : null,
                   onHorizontalDragEnd: dur > 0
-                      ? (_) {
-                          Bridge.call('media', {'cmd': 'seek', 'ms': (_drag! * dur).round()});
-                          setState(() => _drag = null);
+                      ? (_) async {
+                          final to = _drag;
+                          if (to == null) return;
+                          await Bridge.call('media', {'cmd': 'seek', 'ms': (to * dur).round()});
+                          await refresh();
+                          if (mounted) setState(() => _drag = null);
                         }
                       : null,
                   child: RepaintBoundary(

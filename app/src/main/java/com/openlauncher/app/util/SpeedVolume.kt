@@ -18,6 +18,8 @@ object SpeedVolume {
     private var app: Context? = null
     @Volatile var level = 0
         private set
+    /** Steps asked for at this speed, and those really added (none at full volume or when silent). */
+    private var wanted = 0
     private var applied = 0
 
     fun init(context: Context) {
@@ -28,8 +30,7 @@ object SpeedVolume {
         scope.launch {
             CarLocation.get(ctx).location.collect { loc ->
                 val kmh = (loc?.speedMps ?: 0f) * 3.6f
-                val max = intArrayOf(0, 2, 3, 4)[level]
-                apply((kmh / 30f).toInt().coerceIn(0, max))
+                apply(speedBoost(kmh, wanted, intArrayOf(0, 2, 3, 4)[level]))
             }
         }
     }
@@ -40,13 +41,31 @@ object SpeedVolume {
         if (level == 0) apply(0)
     }
 
+    @Synchronized
     private fun apply(boost: Int) {
         val ctx = app ?: return
-        val delta = boost - applied
+        if (boost == wanted) return
+        val delta = if (boost > wanted) boost - wanted else boost.coerceAtMost(applied) - applied
+        wanted = boost
         if (delta == 0) return
         val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val dir = if (delta > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-        repeat(kotlin.math.abs(delta)) { runCatching { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0) } }
-        applied = boost
+        runCatching {
+            val now = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            // Silent by the driver's choice: stays silent.
+            if (now == 0) { applied = 0; return }
+            val to = (now + delta).coerceIn(1, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            if (to != now) audio.setStreamVolume(AudioManager.STREAM_MUSIC, to, 0)
+            applied = if (delta > 0) applied + (to - now) else boost
+        }
     }
+}
+
+/**
+ * Volume steps to add at [kmh]: one per 30 km/h up to [max]. A step is only taken back 5 km/h
+ * below where it came on, so driving at a steady 60 does not move the volume up and down.
+ */
+internal fun speedBoost(kmh: Float, current: Int, max: Int): Int {
+    val up = (kmh / 30f).toInt()
+    val down = ((kmh + 5f) / 30f).toInt()
+    return (if (up > current) up else minOf(current, down)).coerceIn(0, max)
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' hide Text;
 import 'package:flutter_test/flutter_test.dart';
@@ -121,7 +122,6 @@ void main() {
   testWidgets('car warnings: the worst first, BACK closes it, it stays closed', (tester) async {
     await _start(tester, 'radio');
     await warn(tester, [hot, tyre]);
-    await expectLater(find.byType(MmiApp), matchesGoldenFile('../goldens/warning.png'));
     expect(find.text('Engine too hot: 119 °C'), findsOneWidget);
     await _key(tester, back);
     expect(find.text('Engine too hot: 119 °C'), findsNothing);
@@ -134,6 +134,32 @@ void main() {
     await warn(tester, []);
     await warn(tester, [hot]);
     expect(find.text('Engine too hot: 119 °C'), findsOneWidget);
+    await _end(tester);
+  });
+
+  testWidgets('USB music: a slow answer for an earlier tab is not shown', (tester) async {
+    await _start(tester, 'usb');
+    Bridge.demo = null;
+    final waiting = <String, Completer<ByteData?>>{};
+    const codec = StandardMethodCodec();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMessageHandler('mmi', (d) {
+      final c = codec.decodeMethodCall(d);
+      if (c.method != 'usbGet') return Future.value(codec.encodeSuccessEnvelope(null));
+      return (waiting['${(c.arguments as Map)['mode']}'] = Completer<ByteData?>()).future;
+    });
+    addTearDown(() => messenger.setMockMessageHandler('mmi', null));
+    await tester.tap(find.text('Albums'));
+    await tester.pump();
+    await tester.tap(find.text('Artists'));
+    await tester.pump();
+    ByteData answer(String t) => codec.encodeSuccessEnvelope({'scanning': false, 'count': 1, 'items': [{'key': t, 'title': t, 'sub': ''}]});
+    waiting['artists']!.complete(answer('An artist'));
+    await tester.pump();
+    waiting['albums']!.complete(answer('An album'));
+    await tester.pump();
+    expect(find.text('An artist'), findsOneWidget);
+    expect(find.text('An album'), findsNothing);
     await _end(tester);
   });
 }

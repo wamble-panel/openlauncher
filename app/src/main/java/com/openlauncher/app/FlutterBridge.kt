@@ -314,7 +314,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
     fun media(): Map<String, Any?> {
         // MMI's own USB player first, when it is the chosen source.
         val usb = com.openlauncher.app.util.UsbMusic
-        usb.state.value.song?.let { s ->
+        usb.state.value.song?.takeIf { usb.active }?.let { s ->
             artKey = "usb:${s.id}"
             return mapOf(
                 "title" to s.title, "artist" to s.artist, "album" to s.album,
@@ -340,7 +340,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
         }
         val dur = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
         val source = c?.packageName?.let { p -> runCatching { ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(p, 0)).toString() }.getOrNull() }
-        artKey = if (np.albumArt != null) "${np.title}|${np.artist}|${np.albumArt.width}" else null
+        artKey = if (np.albumArt != null) "${np.title}|${np.artist}|${np.albumArt.generationId}" else null
         return mapOf(
             "title" to np.title,
             "artist" to np.artist,
@@ -763,7 +763,8 @@ internal object UpdateFlow {
             "checked" to checked,
             "ready" to updater.ready.value,
             "failure" to updater.failure.value,
-            "status" to status,
+            // A failed install must be seen, not hidden behind "Installing…".
+            "status" to status.takeIf { busy || updater.failure.value == null },
             "progress" to progress,
             "busy" to busy,
             "freeGb" to stat?.let { it.availableBytes / 1e9 },
@@ -773,7 +774,12 @@ internal object UpdateFlow {
 
     fun check() {
         checked = true
-        scope.launch { latest = updater.latestVersion() }
+        if (busy) return
+        status = null
+        scope.launch {
+            latest = updater.latestVersion()
+            if (latest == null && updater.ready.value == null && !busy) status = "No internet. Connect Wi-Fi and try again."
+        }
     }
 
     /** Download if needed, then install. */
@@ -782,14 +788,19 @@ internal object UpdateFlow {
         busy = true
         scope.launch {
             try {
-                if (updater.ready.value == null) {
+                if (updater.ready.value == null || !updater.downloaded(context)) {
                     status = "Checking…"
                     progress = null
                     val got = updater.prefetch(context) { p -> progress = p; status = "Downloading $p %" }
                     latest = updater.latestVersion()
                     progress = null
                     if (got == null) {
-                        status = if (latest == null) "No internet. Connect Wi-Fi and try again." else "MMI is up to date."
+                        val newest = latest
+                        status = when {
+                            newest == null -> "No internet. Connect Wi-Fi and try again."
+                            newest > updater.installedVersion(context) -> "The download didn't finish. Tap to try again."
+                            else -> "MMI is up to date."
+                        }
                         return@launch
                     }
                 }

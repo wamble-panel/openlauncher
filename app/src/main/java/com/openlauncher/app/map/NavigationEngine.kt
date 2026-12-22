@@ -13,6 +13,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -75,6 +76,7 @@ object NavigationEngine {
     private var courseLon = Double.NaN
     private var progressIndex = 0
     private var offRouteFixes = 0
+    private var rerouteAfter = 0L
     private var lastFreeSnap = 0L
     private var freeDriveLimit = 0
     private val spokenStage = HashMap<Int, Int>()
@@ -112,7 +114,9 @@ object NavigationEngine {
         // Same GPS listener as the home screen; the navigation service keeps it
         // running while another app is in front.
         scope.launch(worker) {
-            CarLocation.get(app).location.filterNotNull().collect { update(it.latitude, it.longitude, it.speedMps) }
+            CarLocation.get(app).location.filterNotNull()
+                // Satellite counts repeat the same position: only real fixes count (off-route, camera).
+                .distinctUntilChangedBy { it.timestamp }.collect { update(it.latitude, it.longitude, it.speedMps) }
         }
         voiceStatus = "Starting…"
         tts = TextToSpeech(app) { status ->
@@ -303,7 +307,7 @@ object NavigationEngine {
             val (index, along, offset) = project(route, lat, lon)
             progressIndex = index
             if (offset > 50.0) offRouteFixes++ else offRouteFixes = 0
-            if (offRouteFixes >= 3 && !s.rerouting) {
+            if (offRouteFixes >= 3 && !s.rerouting && android.os.SystemClock.elapsedRealtime() >= rerouteAfter) {
                 offRouteFixes = 0
                 reroute(course.takeIf { speedKmh > 5f })
             }
@@ -351,8 +355,14 @@ object NavigationEngine {
         _state.update { it.copy(rerouting = true) }
         speak("Recalculating")
         val route = plan(g, lastLat, lastLon, heading, dest)
-        spokenStage.clear()
-        progressIndex = 0
+        if (route != null) {
+            spokenStage.clear()
+            progressIndex = 0
+        } else {
+            // No other way found: keep the route and the place on it, and look again later
+            // instead of saying "Recalculating" every few seconds.
+            rerouteAfter = android.os.SystemClock.elapsedRealtime() + 20_000
+        }
         _state.update { it.copy(route = route ?: it.route, rerouting = false) }
     }
 

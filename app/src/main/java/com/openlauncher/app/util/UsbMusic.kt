@@ -51,12 +51,30 @@ object UsbMusic {
     private var focus: AudioFocusRequest? = null
 
     /** True while MMI's player is the one the user last chose (so controls go here). */
-    val active: Boolean get() = _state.value.index >= 0
+    val active: Boolean get() = _state.value.index >= 0 && !yielded
+
+    /** Another app took the speakers for good: the controls and Now playing belong to it. */
+    @Volatile private var yielded = false
+    /** Paused by a call or a voice assistant, not by the driver: carries on afterwards. */
+    private var resumeOnGain = false
+    private const val MAX_BAD = 20
 
     fun init(context: Context) {
         if (app != null) return
-        app = context.applicationContext
+        val ctx = context.applicationContext
+        app = ctx
         rescan()
+        // A stick plugged in or pulled out later: read the index again once Android has it.
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(ctx, object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: Context, i: android.content.Intent) = rescan()
+            }, android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_MEDIA_SCANNER_FINISHED)
+                addAction(android.content.Intent.ACTION_MEDIA_UNMOUNTED)
+                addAction(android.content.Intent.ACTION_MEDIA_BAD_REMOVAL)
+                addDataScheme("file")
+            }, androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+        }
     }
 
     /** Reads the media index again (USB stick plugged in or changed). */
@@ -102,24 +120,57 @@ object UsbMusic {
         start()
     }
 
-    private fun start() {
+    /**
+     * Plays the current song. One that cannot be opened (damaged, or the stick was pulled
+     * out) is passed over in the direction of [dir]; after [MAX_BAD] in a row it gives up.
+     */
+    private fun start(dir: Int = 1) {
         val ctx = app ?: return
-        val s = _state.value.song ?: return
         release()
-        if (!requestFocus()) return
+        resumeOnGain = false
+        if (_state.value.song == null || !requestFocus()) return
+        yielded = false
         // The car's audio source to Android media, as the vendor music app asks for it.
         CarCore.write(40465, 192, 3)
-        val p = MediaPlayer().apply {
-            setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            setDataSource(ctx, uri(s))
-            setOnCompletionListener { onCompleted() }
-            setOnErrorListener { _, _, _ -> skip(1); true }
+        repeat(MAX_BAD) {
+            val s = _state.value.song ?: return
+            val p = MediaPlayer()
+            val ok = runCatching {
+                p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                p.setDataSource(ctx, uri(s))
+                p.setOnCompletionListener { onCompleted() }
+                p.setOnErrorListener { _, _, _ -> failed(); true }
+                p.prepare()
+                p.start()
+            }.isSuccess
+            if (ok) {
+                player = p
+                _state.value = _state.value.copy(playing = true)
+                prepareNext()
+                publish()
+                return
+            }
+            p.release()
+            val i = _state.value.index + dir
+            if (i !in _state.value.queue.indices) return giveUp()
+            _state.value = _state.value.copy(index = i)
         }
-        runCatching { p.prepare(); p.start() }.onFailure { skip(1); return }
-        player = p
-        _state.value = _state.value.copy(playing = true)
-        prepareNext()
+        giveUp()
+    }
+
+    private fun giveUp() {
+        release()
+        _state.value = _state.value.copy(playing = false)
         publish()
+        abandonFocus()
+    }
+
+    /** The song broke off while playing: on to the next one, or stop at the end of the list. */
+    private fun failed() {
+        val st = _state.value
+        if (st.index + 1 !in st.queue.indices) return giveUp()
+        _state.value = st.copy(index = st.index + 1)
+        start()
     }
 
     // Gapless: the next song is ready and handed to the player before this one ends.
@@ -127,6 +178,7 @@ object UsbMusic {
         val ctx = app ?: return
         val st = _state.value
         val n = st.queue.getOrNull(st.index + 1) ?: return
+        val cur = player ?: return
         scope.launch {
             val mp = runCatching {
                 MediaPlayer().apply {
@@ -136,8 +188,7 @@ object UsbMusic {
                 }
             }.getOrNull() ?: return@launch
             kotlinx.coroutines.withContext(Dispatchers.Main) {
-                val cur = player
-                if (cur == null || _state.value.index != st.index) { mp.release(); return@withContext }
+                if (player !== cur || next != null) { mp.release(); return@withContext }
                 next = mp
                 runCatching { cur.setNextMediaPlayer(mp) }
             }
@@ -153,7 +204,7 @@ object UsbMusic {
             player = n
             next = null
             n.setOnCompletionListener { onCompleted() }
-            n.setOnErrorListener { _, _, _ -> skip(1); true }
+            n.setOnErrorListener { _, _, _ -> failed(); true }
             _state.value = st.copy(index = st.index + 1, playing = true)
             prepareNext()
             publish()
@@ -168,28 +219,35 @@ object UsbMusic {
 
     fun toggle() {
         val p = player ?: run { if (_state.value.song != null) start(); return }
+        resumeOnGain = false
         if (p.isPlaying) {
             p.pause()
             _state.value = _state.value.copy(playing = false)
         } else {
             if (!requestFocus()) return
+            yielded = false
             p.start()
             _state.value = _state.value.copy(playing = true)
         }
         publish()
     }
 
-    fun pause() { if (player?.isPlaying == true) toggle() }
+    fun pause() {
+        resumeOnGain = false
+        if (player?.isPlaying == true) toggle()
+    }
+
+    fun play() { if (player?.isPlaying != true) toggle() }
 
     fun skip(dir: Int) {
         val st = _state.value
         if (st.queue.isEmpty()) return
         // Back within the first 3 s goes to the previous song, later restarts this one.
-        if (dir < 0 && (player?.currentPosition ?: 0) > 3000) { seek(0); return }
+        if (dir < 0 && positionMs > 3000) { seek(0); return }
         val i = st.index + dir
         if (i !in st.queue.indices) return
         _state.value = st.copy(index = i)
-        start()
+        start(dir)
     }
 
     fun seek(ms: Long) { runCatching { player?.seekTo(ms.toInt()) }; publish() }
@@ -211,10 +269,17 @@ object UsbMusic {
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> pause()
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
+            AudioManager.AUDIOFOCUS_LOSS -> { yielded = true; pause() }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                val was = player?.isPlaying == true || resumeOnGain
+                pause()
+                resumeOnGain = was
+            }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player?.setVolume(0.3f, 0.3f)
-            AudioManager.AUDIOFOCUS_GAIN -> player?.setVolume(1f, 1f)
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                player?.setVolume(1f, 1f)
+                if (resumeOnGain) play()
+            }
         }
     }
 
@@ -243,7 +308,7 @@ object UsbMusic {
         val ctx = app ?: return
         val s = session ?: MediaSession(ctx, "MMI music").also { ms ->
             ms.setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = toggle()
+                override fun onPlay() = play()
                 override fun onPause() = pause()
                 override fun onSkipToNext() = skip(1)
                 override fun onSkipToPrevious() = skip(-1)

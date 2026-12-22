@@ -190,6 +190,7 @@ const _ar = <String, String>{
   'Sat': 'السبت', 'Sun': 'الأحد', 'Mon': 'الاثنين', 'Yesterday': 'أمس',
   // Software update.
   "The last update didn't install.": 'لم يتم تثبيت التحديث الأخير.', 'Checking for updates…': 'جارٍ البحث عن تحديثات…',
+  "The download didn't finish. Tap to try again.": 'لم يكتمل التنزيل. اضغط للمحاولة مرة أخرى.',
   'Not checked yet.': 'لم يتم التحقق بعد.', 'MMI is up to date.': 'MMI محدّث.', 'Try again': 'إعادة المحاولة', 'Install now': 'التثبيت الآن',
   'Download and install': 'التنزيل والتثبيت', 'Check again': 'التحقق مجدداً', 'Working…': 'جارٍ العمل…', 'Checking…': 'جارٍ التحقق…',
   'Installing…': 'جارٍ التثبيت…', 'No internet. Connect Wi-Fi and try again.': 'لا يوجد اتصال بالإنترنت. اتصل بشبكة Wi-Fi وحاول مجدداً.',

@@ -93,6 +93,8 @@ object AppUpdater {
     }
 
     private fun apkFile(context: Context) = File(context.cacheDir, "updates/MMI.apk")
+    /** The waiting build is really there (Android may empty the cache when storage is short). */
+    fun downloaded(context: Context): Boolean = apkFile(context).isFile
     private fun prefs(context: Context) = context.getSharedPreferences("mmi_update", Context.MODE_PRIVATE)
 
     /**
@@ -157,8 +159,8 @@ object AppUpdater {
             }
             if (total > 0 && part.length() != total) throw java.io.IOException("incomplete download")
             // The build's published fingerprint must match before anything is installed.
-            val expected = runCatching { open(BASE + "MMI.sha256").inputStream.bufferedReader().use { it.readText().trim() } }.getOrNull()
-            if (expected != null && !sha256(part).equals(expected, ignoreCase = true)) {
+            val expected = open(BASE + "MMI.sha256").inputStream.bufferedReader().use { it.readText().trim() }
+            if (!sha256(part).equals(expected, ignoreCase = true)) {
                 part.delete()
                 throw java.io.IOException("fingerprint mismatch")
             }

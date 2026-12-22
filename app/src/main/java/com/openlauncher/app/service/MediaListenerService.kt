@@ -146,7 +146,7 @@ class MediaListenerService : NotificationListenerService() {
             prev.controller?.sessionToken == controller.sessionToken &&
             prev.title == title && prev.artist == artist &&
             prev.isPlaying == isPlaying && prev.artUri == artUri &&
-            (prev.albumArt != null) == (art != null)
+            artMark(prev.albumArt) == artMark(art)
         ) return
 
         _nowPlaying.value = NowPlayingState(
@@ -157,6 +157,19 @@ class MediaListenerService : NotificationListenerService() {
             isPlaying  = isPlaying,
             controller = controller
         )
+    }
+
+    /**
+     * Tells one cover from another cheaply: many players send the new title first, still with
+     * the old cover, and the right cover a moment later.
+     */
+    private fun artMark(b: android.graphics.Bitmap?): Int {
+        if (b == null) return 0
+        var h = b.width * 31 + b.height
+        runCatching {
+            for (y in 1..6) for (x in 1..6) h = h * 31 + b.getPixel(b.width * x / 7, b.height * y / 7)
+        }
+        return h
     }
 
     companion object {

@@ -62,38 +62,7 @@ class MainActivity : ComponentActivity() {
         if (event.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || event.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
             if (com.openlauncher.app.util.CarCore.knobEcho()) return true
         }
-        // Steering-wheel keys reach the foreground app as media keys; send them to
-        // whatever is playing instead of letting them fall on the home screen.
-        // Only while something is actually playing: a paused USB-music session must not
-        // grab the keys meant for Bluetooth music.
-        val session = com.openlauncher.app.service.MediaListenerService.nowPlaying.value
-        val playingNow = session?.takeIf { it.isPlaying }
-        val controls = playingNow?.controller?.transportControls
-        val tw = com.openlauncher.app.util.TwBridge
-        val down = event.action == android.view.KeyEvent.ACTION_DOWN
-        if (controls == null && tw.available && tw.btTrack.value != null) {
-            // Bluetooth music on a TS10 unit: steering keys go to the vendor Bluetooth app.
-            when (event.keyCode) {
-                android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> { if (down) tw.btNext(); return true }
-                android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { if (down) tw.btPrev(); return true }
-                android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, android.view.KeyEvent.KEYCODE_HEADSETHOOK -> { if (down) tw.btToggle(); return true }
-            }
-        }
-        if (controls != null) {
-            when (event.keyCode) {
-                android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> { if (down) controls.skipToNext(); return true }
-                android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { if (down) controls.skipToPrevious(); return true }
-                android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, android.view.KeyEvent.KEYCODE_HEADSETHOOK,
-                android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> { if (down) controls.pause(); return true }
-            }
-        }
-        // Paused (and no Bluetooth track): play/pause resumes the last player instead of doing nothing.
-        val paused = session?.controller?.transportControls
-        if (paused != null && (event.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
-                event.keyCode == android.view.KeyEvent.KEYCODE_HEADSETHOOK || event.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PLAY)) {
-            if (down) paused.play()
-            return true
-        }
+        if (com.openlauncher.app.util.MediaKeys.handle(event)) return true
         return super.dispatchKeyEvent(event)
     }
 

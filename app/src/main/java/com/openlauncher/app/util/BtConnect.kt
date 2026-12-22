@@ -2,6 +2,7 @@ package com.openlauncher.app.util
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
@@ -46,7 +47,9 @@ object BtConnect {
                 override fun onReceive(c: Context, intent: Intent) {
                     @Suppress("DEPRECATION")
                     val d: BluetoothDevice? = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                    d?.address?.let { remember(it) }
+                    // Only phones: an OBD plug or a headset must not become the phone to reconnect.
+                    val kind = runCatching { d?.bluetoothClass?.majorDeviceClass }.getOrNull()
+                    if (kind == null || kind == BluetoothClass.Device.Major.PHONE || kind == BluetoothClass.Device.Major.UNCATEGORIZED) d?.address?.let { remember(it) }
                 }
             }, IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED))
         }

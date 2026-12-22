@@ -32,6 +32,20 @@ class MmiFlutterActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hideSystemBars()
+        // A new install starts here, not in the classic screens: ask for location, calls,
+        // Bluetooth and storage once per start while any is missing.
+        val missing = com.openlauncher.app.ui.screen.runtimePermissions()
+            .filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty() && !permissionsAsked) {
+            permissionsAsked = true
+            requestPermissions(missing.toTypedArray(), 1)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        com.openlauncher.app.util.CarLocation.acquire(this, "flutter-ui")
+        com.openlauncher.app.util.UsbMusic.rescan()
     }
 
     private fun hideSystemBars() {
@@ -173,7 +187,10 @@ class MmiFlutterActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "mediaGet" -> result.success(car.media())
-                    "mediaArt" -> result.success(car.mediaArt())
+                    "mediaArt" -> scope.launch {
+                        // Off the main thread: a cover on a slow stick must not freeze the screen.
+                        result.success(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { car.mediaArt() }.getOrNull() })
+                    }
                     "media" -> { car.mediaCommand(arg<String>("cmd") ?: "", (arg<Number>("ms") ?: 0).toLong()); result.success(null) }
                     "sourcesGet" -> result.success(car.sources())
                     "source" -> { car.source(arg<String>("key") ?: ""); result.success(null) }
@@ -222,7 +239,11 @@ class MmiFlutterActivity : FlutterActivity() {
                             "music" to (TwBridge.btTrack.value?.title),
                         ))
                     }
-                    "usbGet" -> result.success(UsbLibrary.get(arg<String>("mode") ?: "songs", arg<String>("filter")))
+                    "usbGet" -> {
+                        val mode = arg<String>("mode") ?: "songs"
+                        val filter = arg<String>("filter")
+                        scope.launch { result.success(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { UsbLibrary.get(mode, filter) }) }
+                    }
                     "usbPlay" -> {
                         UsbLibrary.play(arg<String>("mode") ?: "songs", arg<String>("filter"), (arg<String>("id") ?: "0").toLong())
                         result.success(null)
@@ -334,10 +355,13 @@ class MmiFlutterActivity : FlutterActivity() {
             com.openlauncher.app.util.CarWarnings.active.collect { now ->
                 val fresh = now.firstOrNull { it !in before }
                 before = now
-                if (!prefs.getBoolean("car_warnings", true)) return@collect
+                // Switched off: nothing new, and one still showing goes away when it ends.
+                if (!prefs.getBoolean("car_warnings", true)) {
+                    if (now.isEmpty()) ch.invokeMethod("warnings", now)
+                    return@collect
+                }
                 ch.invokeMethod("warnings", now.map { mapOf("kind" to it.kind.name.lowercase(), "value" to it.value.toDouble(), "wheel" to it.wheel) })
                 if (fresh != null && !resumed) {
-                    UiSound.open()
                     android.widget.Toast.makeText(applicationContext, when (fresh.kind) {
                         com.openlauncher.app.util.WarningRules.Kind.COOLANT -> "Engine too hot: stop safely"
                         com.openlauncher.app.util.WarningRules.Kind.TYRE -> "Tyre pressure low"
@@ -455,6 +479,7 @@ class MmiFlutterActivity : FlutterActivity() {
         if (event.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || event.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
             if (com.openlauncher.app.util.CarCore.knobEcho()) return true
         }
+        if (com.openlauncher.app.util.MediaKeys.handle(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -510,6 +535,7 @@ class MmiFlutterActivity : FlutterActivity() {
         @Volatile var resumed = false
             private set
         private var splashShown = false
+        private var permissionsAsked = false
 
         private val CLASSIC_PAGES = mapOf(
             "home" to "HOME", "radio" to "RADIO", "music" to "MUSIC", "phone" to "PHONE",

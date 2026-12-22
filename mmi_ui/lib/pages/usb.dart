@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/widgets.dart' hide Text;
 import '../i18n.dart';
 import '../bridge.dart';
@@ -28,9 +29,24 @@ class _UsbPageState extends State<UsbPage> {
     _load();
   }
 
+  int _asked = 0;
+  Timer? _again;
+
+  @override
+  void dispose() {
+    _again?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    // Only the answer to the last question counts (tabs switched quickly).
+    final n = ++_asked;
+    _again?.cancel();
     final m = await Bridge.call<Map<Object?, Object?>>('usbGet', {'mode': mode, 'filter': filter});
-    if (mounted) setState(() => data = m);
+    if (!mounted || n != _asked) return;
+    setState(() => data = m);
+    // Still reading the stick: look again until it is done.
+    if (m?['scanning'] == true) _again = Timer(const Duration(seconds: 1), _load);
   }
 
   @override
