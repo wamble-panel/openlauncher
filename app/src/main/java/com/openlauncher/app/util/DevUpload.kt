@@ -84,8 +84,8 @@ object DevUpload {
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences("mmi_dev_upload", Context.MODE_PRIVATE)
-    fun signedIn(context: Context) = prefs(context).getString("token", null) != null
-    fun signOut(context: Context) = prefs(context).edit().remove("token").apply()
+    fun signedIn(context: Context) = TokenVault.get(context) != null
+    fun signOut(context: Context) = TokenVault.clear(context)
 
     class Code(val userCode: String, val url: String, val deviceCode: String, val interval: Int)
 
@@ -127,7 +127,7 @@ object DevUpload {
                 )
             }.getOrNull() ?: return@repeat
             r.optString("access_token").takeIf { it.isNotEmpty() }?.let {
-                prefs(context).edit().putString("token", it).apply()
+                TokenVault.set(context, it)
                 return@withContext true
             }
             when (r.optString("error")) {
@@ -142,7 +142,7 @@ object DevUpload {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
         c.requestMethod = method
-        c.setRequestProperty("Authorization", "Bearer " + prefs(context).getString("token", ""))
+        c.setRequestProperty("Authorization", "Bearer " + TokenVault.get(context).orEmpty())
         c.setRequestProperty("Accept", "application/vnd.github+json")
         c.connectTimeout = 20_000
         c.readTimeout = 120_000
@@ -172,7 +172,7 @@ object DevUpload {
         c.doOutput = true
         c.connectTimeout = 20_000
         c.readTimeout = 180_000
-        c.setRequestProperty("Authorization", "Bearer " + prefs(context).getString("token", ""))
+        c.setRequestProperty("Authorization", "Bearer " + TokenVault.get(context).orEmpty())
         c.setRequestProperty("Accept", "application/vnd.github+json")
         c.setRequestProperty("Content-Type", "application/json")
         // GitHub replaces a file only when told which version ([replaces]) it is.

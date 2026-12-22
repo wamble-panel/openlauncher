@@ -56,6 +56,10 @@ final _arabicLetters = RegExp(r'[\u0600-\u06FF]');
 String _unit(String u) => switch (u) { 'km/h' => 'كم/س', 'km' => 'كم', 'MB' => 'ميغابايت', 'GB' => 'غيغابايت', 'min' => 'دقيقة', _ => u };
 
 final _patterns = <(RegExp, String Function(RegExpMatch))>[
+  (RegExp(r'^Engine too hot: (.+) °C$'), (m) => 'حرارة المحرك مرتفعة جدًا: ${m[1]} °م'),
+  (RegExp(r'^(.+) tyre low: (.+) bar$'), (m) => 'ضغط الإطار ${tr(m[1]!)} منخفض: ${m[2]} بار'),
+  (RegExp(r'^Battery low: (.+) V$'), (m) => 'البطارية ضعيفة: ${m[1]} فولت'),
+  (RegExp(r'^Fuel low: about (.+) km left$'), (m) => 'الوقود منخفض: يتبقى نحو ${m[1]} كم'),
   (RegExp(r'^Doors: (.+)$'), (m) => 'الأبواب: ${tr(m[1]!)}'),
   (RegExp(r'^Odometer (.+) km$'), (m) => 'العداد ${m[1]} كم'),
   (RegExp(r'^CAN box: (.+)$'), (m) => 'صندوق CAN: ${m[1]}'),
@@ -169,6 +173,9 @@ const _ar = <String, String>{
   'Sub-bass': 'الجهير العميق', 'Upper bass': 'الجهير العلوي', 'Low mids': 'المتوسطات المنخفضة', 'Mids': 'المتوسطات', 'Centre': 'المنتصف',
   'Upper mids': 'المتوسطات العليا', 'Presence': 'الحضور', 'Brilliance': 'اللمعان', 'Air': 'الهواء', 'Volume': 'مستوى الصوت',
   // Help.
+  'Front left': 'الأمامي الأيسر', 'Front right': 'الأمامي الأيمن', 'Rear left': 'الخلفي الأيسر', 'Rear right': 'الخلفي الأيمن',
+  'Car warnings': 'تنبيهات السيارة', 'engine heat, tyres, battery, fuel': 'حرارة المحرك والإطارات والبطارية والوقود',
+  'Stop safely, switch off and let it cool down': 'توقّف بأمان وأطفئ المحرك ودعه يبرد', 'Check it as soon as you can': 'افحصه في أقرب وقت', 'It may not be charging': 'ربما لا يتم شحنها', 'Fill up soon': 'املأ الخزان قريبًا',
   'Knob': 'المقبض الدوّار', 'Turn to move the white outline, press to choose. On Radio, turning tunes; press to choose a favourite.': 'أدِره لتحريك الإطار الأبيض واضغطه للاختيار. في الراديو يغيّر التردد، واضغطه لاختيار محطة مفضلة.',
   'Goes to the page before. The home key always goes home.': 'يعود إلى الصفحة السابقة. زر الرئيسية يعود دائماً إلى الشاشة الرئيسية.',
   'RADIO · MEDIA · PHONE': 'الراديو · الوسائط · الهاتف', 'Open their pages from anywhere.': 'تفتح صفحاتها من أي مكان.',

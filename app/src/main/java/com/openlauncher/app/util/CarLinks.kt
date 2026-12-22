@@ -58,7 +58,11 @@ object CarInfoLink {
             runCatching {
                 data.enforceInterface(CALLBACK)
                 when (code) {
-                    1 -> data.readFloat().let { v -> set { it.copy(voltage = v) } }
+                    1 -> data.readFloat().let { v ->
+                        set { it.copy(voltage = v) }
+                        // The CAN box's own values come first; the car service fills in on other cars.
+                        if (CarCore.data.value.voltage == null) CarWarnings.reading(WarningRules.Kind.BATTERY, v)
+                    }
                     2 -> data.readInt().let { v -> set { it.copy(headlights = v != 0) } }
                     11 -> data.readInt().let { v -> set { it.copy(handbrake = v != 0) } }
                     12 -> if (data.readInt() != 0) set { it.copy(indicator = 1) } else set { if (it.indicator == 1) it.copy(indicator = 0) else it }
@@ -71,13 +75,17 @@ object CarInfoLink {
                     // Items for this car (CarServiceTheme): odometer, range, average and
                     // instant fuel use, tyre pressures. -1 means not reported.
                     4, 64 -> data.readFloat().takeIf { it >= 0 }.let { v -> set { it.copy(odometer = v) } }
-                    5 -> data.readFloat().takeIf { it >= 0 }.let { v -> set { it.copy(range = v) } }
+                    5 -> data.readFloat().takeIf { it >= 0 }.let { v ->
+                        set { it.copy(range = v) }
+                        if (CarCore.data.value.rangeKm == null) CarWarnings.reading(WarningRules.Kind.RANGE, v)
+                    }
                     6 -> data.readFloat().takeIf { it >= 0 }.let { v -> set { it.copy(avgFuel = v) } }
                     7 -> data.readFloat().takeIf { it >= 0 }.let { v -> set { it.copy(instantFuel = v) } }
                     37, 38, 39, 40 -> {
                         val v = data.readFloat().takeIf { it >= 0 }
                         val unit = runCatching { data.readString() }.getOrNull()
                         set { it.copy(tyres = it.tyres.toMutableList().also { t -> t[code - 37] = v }, tyreUnit = unit ?: it.tyreUnit) }
+                        if (CarCore.data.value.tyresKpa == null) CarWarnings.reading(WarningRules.Kind.TYRE, CarWarnings.kpa(v, unit), code - 37)
                     }
                 }
             }

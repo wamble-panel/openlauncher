@@ -328,6 +328,25 @@ class MmiFlutterActivity : FlutterActivity() {
                 ch.invokeMethod("doors", com.openlauncher.app.util.CarCore.doorsText(d))
             }
         }
+        // Car warnings (engine hot, tyre, battery, fuel): a banner; over other apps a short message.
+        scope.launch {
+            var before = emptyList<com.openlauncher.app.util.WarningRules.Warning>()
+            com.openlauncher.app.util.CarWarnings.active.collect { now ->
+                val fresh = now.firstOrNull { it !in before }
+                before = now
+                if (!prefs.getBoolean("car_warnings", true)) return@collect
+                ch.invokeMethod("warnings", now.map { mapOf("kind" to it.kind.name.lowercase(), "value" to it.value.toDouble(), "wheel" to it.wheel) })
+                if (fresh != null && !resumed) {
+                    UiSound.open()
+                    android.widget.Toast.makeText(applicationContext, when (fresh.kind) {
+                        com.openlauncher.app.util.WarningRules.Kind.COOLANT -> "Engine too hot: stop safely"
+                        com.openlauncher.app.util.WarningRules.Kind.TYRE -> "Tyre pressure low"
+                        com.openlauncher.app.util.WarningRules.Kind.BATTERY -> "Battery low"
+                        com.openlauncher.app.util.WarningRules.Kind.RANGE -> "Fuel low"
+                    }, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         // Climate: MMI's own pop-up when something changes (the vendor one is closed).
         scope.launch {
             com.openlauncher.app.util.Climate.state.drop(1).distinctUntilChanged { a, b -> a.changedAt == b.changedAt }.collect { c ->

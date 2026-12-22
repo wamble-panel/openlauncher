@@ -108,4 +108,32 @@ void main() {
     expect(_radioCalls, ['radioStep', 'radioStep']);
     await _end(tester);
   });
+
+  Future<void> warn(WidgetTester tester, List<Object?> list) async {
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'mmi', const StandardMethodCodec().encodeMethodCall(MethodCall('warnings', list)), (_) {});
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+
+  const hot = {'kind': 'coolant', 'value': 119.0, 'wheel': -1};
+  const tyre = {'kind': 'tyre', 'value': 160.0, 'wheel': 2};
+
+  testWidgets('car warnings: the worst first, BACK closes it, it stays closed', (tester) async {
+    await _start(tester, 'radio');
+    await warn(tester, [hot, tyre]);
+    await expectLater(find.byType(MmiApp), matchesGoldenFile('../goldens/warning.png'));
+    expect(find.text('Engine too hot: 119 °C'), findsOneWidget);
+    await _key(tester, back);
+    expect(find.text('Engine too hot: 119 °C'), findsNothing);
+    expect(find.text('Rear left tyre low: 1.6 bar'), findsOneWidget);
+    expect(find.byType(RadioPage), findsOneWidget);
+    await tester.pump(const Duration(seconds: 13));
+    expect(find.text('Rear left tyre low: 1.6 bar'), findsNothing);
+    await warn(tester, [hot]);
+    expect(find.text('Engine too hot: 119 °C'), findsNothing);
+    await warn(tester, []);
+    await warn(tester, [hot]);
+    expect(find.text('Engine too hot: 119 °C'), findsOneWidget);
+    await _end(tester);
+  });
 }

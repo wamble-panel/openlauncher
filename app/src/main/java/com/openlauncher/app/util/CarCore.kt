@@ -191,13 +191,23 @@ object CarCore {
         if (id == 0x24) { if (!CarProfile.raiseDoors) return } else if (!CarProfile.gmFrames) return
         when (id) {
             0x4A -> when (u(b, 0)) {
-                1 -> if (b.size >= 6) update { it.copy(tyresKpa = (2..5).map { i -> u(b, i) * 4 }) }
+                1 -> if (b.size >= 6) {
+                    val kpa = (2..5).map { i -> u(b, i) * 4 }
+                    // Four zeros: a car without tyre sensors, not four flat tyres.
+                    update { it.copy(tyresKpa = kpa.takeIf { t -> t.any { p -> p > 0 } }) }
+                    kpa.forEachIndexed { i, p -> CarWarnings.reading(WarningRules.Kind.TYRE, p.toFloat(), i) }
+                }
                 2 -> if (b.size >= 5) {
                     val range = be16(b, 1)
                     update { it.copy(rangeKm = range.takeIf { r -> r != 0xFFFF && r != 255 }, avgConsumption = be16(b, 3) * 0.1f) }
+                    CarWarnings.reading(WarningRules.Kind.RANGE, _data.value.rangeKm?.toFloat())
                 }
-                4 -> if (b.size >= 6) update {
-                    it.copy(coolantC = u(b, 1) - 40, oilLifePct = u(b, 2), voltage = be16(b, 4) * 0.1f)
+                4 -> if (b.size >= 6) {
+                    val coolant = u(b, 1) - 40
+                    val volts = be16(b, 4) * 0.1f
+                    update { it.copy(coolantC = coolant, oilLifePct = u(b, 2), voltage = volts) }
+                    CarWarnings.reading(WarningRules.Kind.COOLANT, coolant.toFloat())
+                    CarWarnings.reading(WarningRules.Kind.BATTERY, volts)
                 }
             }
             0x24 -> {
@@ -226,7 +236,7 @@ object CarCore {
             }
             0x68 -> if (b.size >= 3) update {
                 it.copy(speedKmh = u(b, 0).takeIf { s -> s != 255 }, rangeKm = be16(b, 1).takeIf { r -> r != 0xFFFF } ?: it.rangeKm)
-            }
+            }.also { CarWarnings.reading(WarningRules.Kind.RANGE, _data.value.rangeKm?.toFloat()) }
         }
     }
 

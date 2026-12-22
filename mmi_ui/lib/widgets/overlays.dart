@@ -262,6 +262,49 @@ class ClimateBanner extends StatelessWidget {
   }
 }
 
+/// A warning from the car's readings: what is wrong and what to do. Tap to close.
+class WarningBanner extends StatelessWidget {
+  const WarningBanner({super.key, required this.w, required this.onClose});
+  final Map<Object?, Object?> w;
+  final VoidCallback onClose;
+
+  static const _wheels = ['Front left', 'Front right', 'Rear left', 'Rear right'];
+
+  (IconData, String, String) get _say {
+    final v = ((w['value'] ?? 0) as num).toDouble();
+    return switch (w['kind']) {
+      'coolant' => (MibIcons.device_thermostat, 'Engine too hot: ${v.round()} °C', 'Stop safely, switch off and let it cool down'),
+      'tyre' => (MibIcons.directions_car, '${_wheels[((w['wheel'] ?? 0) as num).toInt().clamp(0, 3)]} tyre low: ${(v / 100).toStringAsFixed(1)} bar', 'Check it as soon as you can'),
+      'battery' => (MibIcons.directions_car, 'Battery low: ${v.toStringAsFixed(1)} V', 'It may not be charging'),
+      _ => (MibIcons.directions_car, 'Fuel low: about ${v.round()} km left', 'Fill up soon'),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (icon, title, sub) = _say;
+    final urgent = w['kind'] == 'coolant';
+    return GestureDetector(
+      onTap: onClose,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+        decoration: BoxDecoration(
+          color: urgent ? const Color(0xF0B71C1C) : const Color(0xF0101214),
+          border: Border.all(color: urgent ? const Color(0x88FFFFFF) : const Color(0xFFF0A030)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 40, color: urgent ? Mib.white : const Color(0xFFF0A030)),
+          const SizedBox(width: 16),
+          Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Text(title, style: Mib.text(25)),
+            Text(sub, style: Mib.text(19, color: const Color(0xCCFFFFFF))),
+          ]),
+        ]),
+      ),
+    );
+  }
+}
+
 /// Door open: which one, until it is closed.
 class DoorBanner extends StatelessWidget {
   const DoorBanner({super.key, required this.text});

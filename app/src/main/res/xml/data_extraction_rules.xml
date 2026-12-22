@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer: everything but the GitHub sign-in. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="mmi_secret.xml" />
+        <exclude domain="sharedpref" path="mmi_dev_upload.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="mmi_secret.xml" />
+        <exclude domain="sharedpref" path="mmi_dev_upload.xml" />
+    </device-transfer>
+</data-extraction-rules>

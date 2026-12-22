@@ -103,6 +103,9 @@ class _MmiShellState extends State<MmiShell> {
   Map<Object?, Object?>? _volume;
   Map<Object?, Object?>? _climate;
   String? _doors;
+  /// Car warnings still to be read, the most serious first.
+  List<Map<Object?, Object?>> _warnings = const [];
+  final _warningHide = Hide();
   /// Radio: turning tunes, until a knob press lets it choose among the page's buttons.
   /// Back to tuning by itself a few seconds after the last knob action.
   bool _radioPick = false;
@@ -144,6 +147,8 @@ class _MmiShellState extends State<MmiShell> {
           });
         case 'doors':
           setState(() => _doors = call.arguments as String?);
+        case 'warnings':
+          _onWarnings(((call.arguments as List?) ?? const []).cast<Map<Object?, Object?>>());
         case 'volume':
           setState(() => _volume = call.arguments as Map?);
           _volumeHide.after(const Duration(seconds: 2), () {
@@ -171,8 +176,35 @@ class _MmiShellState extends State<MmiShell> {
     _volumeHide.cancel();
     _climateHide.cancel();
     _radioPickHide.cancel();
+    _warningHide.cancel();
     _scope.dispose();
     super.dispose();
+  }
+
+  List<String> _warned = const [];
+
+  /// The host's list of warnings on now: new ones are shown, ended ones go away, and one
+  /// the driver has closed stays closed.
+  void _onWarnings(List<Map<Object?, Object?>> now) {
+    String id(Map<Object?, Object?> w) => '${w['kind']}${w['wheel']}';
+    final fresh = now.where((w) => !_warned.contains(id(w)));
+    if (fresh.isNotEmpty) Bridge.chime();
+    final open = _warnings.map(id).toSet();
+    setState(() => _warnings = now.where((w) => open.contains(id(w)) || !_warned.contains(id(w))).toList());
+    _warned = now.map(id).toList();
+    _warningTimer();
+  }
+
+  /// Engine heat stays until it is closed or over; the others leave after a while.
+  void _warningTimer() {
+    _warningHide.cancel();
+    if (_warnings.isNotEmpty && _warnings.first['kind'] != 'coolant') _warningHide.after(const Duration(seconds: 12), _closeWarning);
+  }
+
+  void _closeWarning() {
+    if (!mounted || _warnings.isEmpty) return;
+    setState(() => _warnings = _warnings.sublist(1));
+    _warningTimer();
   }
 
   void _open(MmiPage p, {bool remember = true}) {
@@ -191,6 +223,10 @@ class _MmiShellState extends State<MmiShell> {
   }
 
   void _back() {
+    if (_warnings.isNotEmpty) {
+      _closeWarning();
+      return;
+    }
     if (_callShown) {
       setState(() => _callAway = true);
       return;
@@ -427,6 +463,13 @@ class _MmiShellState extends State<MmiShell> {
             top: top + 14,
             child: Center(child: Fade(visible: _doors != null && _camera == null, child: _doors == null ? const SizedBox() : DoorBanner(text: _doors!))),
           ),
+          if (_warnings.isNotEmpty)
+            PositionedDirectional(
+              start: rail,
+              end: 0,
+              top: top + 100,
+              child: Center(child: WarningBanner(w: _warnings.first, onClose: _closeWarning)),
+            ),
           if (_splash) Positioned.fill(child: Splash(onDone: () => setState(() => _splash = false))),
         ]),
       ),

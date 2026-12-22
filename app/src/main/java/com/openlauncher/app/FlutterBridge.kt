@@ -62,6 +62,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
             "callBar" to TwBridge.mmiCallBar(),
             "keepMusicReverse" to TwBridge.keepMusicInReverse(),
             "phonelinkAuto" to com.openlauncher.app.util.PhoneLink.autoOpen(ctx),
+            "carWarnings" to prefs.getBoolean("car_warnings", true),
             "gles" to prefs.getBoolean("gles", false),
             "version" to runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull(),
             // Car buttons the driver gave a job to: {"code": "action"} as JSON text.
@@ -93,6 +94,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
             "callBar" -> TwBridge.setMmiCallBar(on)
             "keepMusicReverse" -> TwBridge.setKeepMusicInReverse(on)
             "phonelinkAuto" -> com.openlauncher.app.util.PhoneLink.setAutoOpen(ctx, on)
+            "carWarnings" -> prefs.edit().putBoolean("car_warnings", on).apply()
             "gles" -> prefs.edit().putBoolean("gles", on).apply() // used from the next start
             "carDecoder" -> runCatching { com.openlauncher.app.util.CarProfile.setDecoder(com.openlauncher.app.util.CarProfile.Decoder.valueOf(value as String)) }
             "keymap" -> prefs.edit().putString("keymap", value as? String ?: "{}").apply()

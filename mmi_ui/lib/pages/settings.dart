@@ -161,6 +161,7 @@ class _CategoryPageState extends State<CategoryPage> with Live<CategoryPage>, Se
           open('Maps and offline data', 'classic:NAV'),
         ],
       'carset' => [
+          MibRow(label: 'Car warnings', sub: 'engine heat, tyres, battery, fuel', trailing: MibToggle(value: b('carWarnings'), onChanged: (x) => set('carWarnings', x))),
           // The car the unit is set up for (vendor car list, read only).
           MibRow(
             label: 'Car',

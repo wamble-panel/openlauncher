@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older: everything but the GitHub sign-in. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="mmi_secret.xml" />
+    <exclude domain="sharedpref" path="mmi_dev_upload.xml" />
+</full-backup-content>
