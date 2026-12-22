@@ -1,14 +1,19 @@
 import 'dart:async';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/widgets.dart' hide Text;
+import '../car_art.dart';
+import '../i18n.dart';
+import '../unit.dart';
 import '../bridge.dart';
 import '../theme/mib.dart';
 import '../theme/mib_icons.dart';
+import '../widgets/knob_area.dart';
 import '../widgets/pressable.dart';
 import '../widgets/mib_widgets.dart';
 import '../widgets/overlays.dart';
 import '../pages/apps.dart';
 import '../pages/bluetooth.dart';
 import '../pages/car.dart';
+import '../pages/carkeys.dart';
 import '../pages/equaliser.dart';
 import '../pages/weather.dart';
 import '../pages/help.dart';
@@ -18,6 +23,9 @@ import '../pages/phone.dart';
 import '../pages/phonelink.dart';
 import '../pages/radio.dart';
 import '../pages/settings.dart';
+import '../pages/developer.dart';
+import '../pages/update.dart';
+import '../pages/unit.dart';
 import '../pages/usb.dart';
 import '../pages/sound.dart';
 
@@ -41,6 +49,10 @@ enum MmiPage {
   language('Settings', 'Language & keyboard', null),
   system('Settings', 'System & updates', null),
   carinfo('Car', 'Car information', null),
+  carkeys('Car', 'Car buttons', null),
+  update('Settings', 'Software update', null),
+  developer('Settings', 'Developer', null),
+  carlist('Developer', 'CAN box car list', null),
   weather(null, 'Weather', null),
   help(null, 'Help', null),
   vendor('Settings', 'Vendor apps', null),
@@ -48,7 +60,8 @@ enum MmiPage {
   health('Settings', 'Unit health', null),
   usb('Media', 'USB music', 'music'),
   phonelink('Telephone', 'Phone Link', 'phone'),
-  tuning('Settings', 'System tuning', null);
+  tuning('Settings', 'System tuning', null),
+  unitinfo('System', 'This unit', null);
 
   const MmiPage(this.section, this.title, this.rail);
   final String? section;
@@ -80,25 +93,46 @@ class _MmiShellState extends State<MmiShell> {
   final _history = <MmiPage>[];
   String _selected = '';
   late Map<Object?, Object?>? _call = widget.initialCall;
+  /// During a call the driver can go to other pages (Back, Home, rail); a slim call
+  /// bar then stays on top and brings the call screen back.
+  bool _callAway = false;
+  bool get _callShown => _call != null && !_callAway;
   final _scope = FocusScopeNode(debugLabel: 'mmi');
   late bool _splash = widget.splash;
   Map<Object?, Object?>? _camera;
   Map<Object?, Object?>? _volume;
   Map<Object?, Object?>? _climate;
   String? _doors;
+  /// Radio: turning tunes, until a knob press lets it choose among the page's buttons.
+  /// Back to tuning by itself a few seconds after the last knob action.
+  bool _radioPick = false;
+  final _radioPickHide = Hide();
   final _climateHide = Hide();
   final _volumeHide = Hide();
 
   @override
   void initState() {
     super.initState();
+    // Car buttons the driver set up (Settings · Car · Car buttons).
+    Bridge.call<Map<Object?, Object?>>('settingsGet').then((m) {
+      CarKeys.load(m?['keymap'] as String?);
+      lang.value = m?['lang'] as String? ?? 'en';
+      carArt.value = m?['carArt'] as String? ?? 'opel';
+    });
+    // Which unit this is and what it can do (rechecked on every start).
+    loadUnit();
     Bridge.listen((call) async {
       switch (call.method) {
         case 'key':
           _onKey((call.arguments as Map)['code'] as int);
         case 'call':
           final m = call.arguments as Map?;
-          setState(() => _call = m == null || m['state'] == 'none' ? null : m);
+          final next = m == null || m['state'] == 'none' ? null : m;
+          setState(() {
+            // A new call, or one that starts ringing, always comes to the front.
+            if (next == null || _call == null || next['state'] == 'incoming' && _call!['state'] != 'incoming') _callAway = false;
+            _call = next;
+          });
         case 'camera':
           final m = call.arguments as Map?;
           if (m != null && _camera == null) Bridge.chime();
@@ -117,6 +151,8 @@ class _MmiShellState extends State<MmiShell> {
           });
         case 'changed':
           Bridge.changes.add('${call.arguments}');
+          // The unit re-check found something new (an app installed or removed).
+          if (call.arguments == 'unit') loadUnit();
         case 'splash':
           setState(() => _splash = true);
         case 'trim':
@@ -134,11 +170,14 @@ class _MmiShellState extends State<MmiShell> {
   void dispose() {
     _volumeHide.cancel();
     _climateHide.cancel();
+    _radioPickHide.cancel();
     _scope.dispose();
     super.dispose();
   }
 
   void _open(MmiPage p, {bool remember = true}) {
+    if (p != _page) _endRadioPick();
+    if (_callShown) setState(() => _callAway = true);
     if (p == _page) return;
     Bridge.chime();
     setState(() {
@@ -152,6 +191,15 @@ class _MmiShellState extends State<MmiShell> {
   }
 
   void _back() {
+    if (_callShown) {
+      setState(() => _callAway = true);
+      return;
+    }
+    // First BACK: the knob tunes again. The next one leaves the page.
+    if (_radioPick) {
+      _endRadioPick();
+      return;
+    }
     if (_history.isEmpty) {
       _open(MmiPage.home);
     } else {
@@ -162,12 +210,31 @@ class _MmiShellState extends State<MmiShell> {
 
   /// Opens a page by key: home tiles, rail cells, settings tiles, car buttons.
   void _openKey(String key) {
+    // Telephone during a call: back to the call screen.
+    if (key == 'phone' && _call != null) {
+      setState(() => _callAway = false);
+      return;
+    }
+    if (_callShown) setState(() => _callAway = true);
     if (key.startsWith('classic:')) {
       Bridge.call('open', {'page': key.substring(8)});
       return;
     }
+    // A job this unit does with its own app (e.g. the radio on a unit MMI has no link
+    // to yet): open that app. Not on this unit at all: nothing to open.
+    final feature = featureFor(key);
+    if (feature != null) {
+      final mode = featureMode(feature);
+      final pkg = featurePkg(feature);
+      if (mode == 'app' && pkg != null) {
+        Bridge.call('launch', {'key': 'pkg:$pkg'});
+        return;
+      }
+      if (mode == 'none' && feature != 'carinfo') return;
+    }
     final page = switch (key) {
       'phone' => MmiPage.calls,
+      'car' => MmiPage.carinfo,
       'eq' => MmiPage.sound,
       'tone' => MmiPage.sound,
       _ => MmiPage.values.where((p) => p.name == key).firstOrNull,
@@ -182,6 +249,25 @@ class _MmiShellState extends State<MmiShell> {
   // ── Car knob and buttons ───────────────────────────────────────────────────
 
   void _onKey(int code) {
+    // Learning a button on Settings · Car · Car buttons.
+    final capture = CarKeys.capture;
+    if (capture != null) {
+      capture(code);
+      return;
+    }
+    // A job the driver gave this button replaces the built-in one.
+    final job = CarKeys.map[code];
+    if (job != null) {
+      switch (job) {
+        case 'back':
+          _back();
+        case 'toggle' || 'next' || 'prev':
+          Bridge.call('media', {'cmd': job});
+        default:
+          _openKey(job);
+      }
+      return;
+    }
     switch (code) {
       case 6 || 19:
         _turn(-1);
@@ -201,42 +287,71 @@ class _MmiShellState extends State<MmiShell> {
         _open(MmiPage.settings);
       case 24:
         _open(MmiPage.sound);
+      // Station buttons 1-6 on the dash: the favourite in that place, from any page.
+      case final c when c >= 49 && c <= 54:
+        _open(MmiPage.radio);
+        Bridge.call('radioPreset', {'slot': c - 49});
     }
   }
 
   void _turn(int dir) {
     Bridge.tick();
-    if (_call != null) {
+    if (_callShown) {
       _moveFocus(dir);
       return;
     }
     switch (_page) {
+      case MmiPage.radio when _radioPick:
+        _moveFocus(dir);
+        _keepRadioPick();
       case MmiPage.radio:
-        Bridge.call('radioStep', {'up': dir > 0});
+        // The page shows the new station at once, not at the next push from the host.
+        Bridge.call('radioStep', {'up': dir > 0}).then((_) => Bridge.changes.add('radio'));
       case MmiPage.home:
-        final i = homeTiles.indexWhere((t) => t.key == _selected);
-        setState(() => _selected = homeTiles[i < 0 ? (dir > 0 ? 0 : homeTiles.length - 1) : (i + dir) % homeTiles.length].key);
+        final tiles = shownHomeTiles();
+        final i = tiles.indexWhere((t) => t.key == _selected);
+        setState(() => _selected = tiles[i < 0 ? (dir > 0 ? 0 : tiles.length - 1) : (i + dir) % tiles.length].key);
       default:
         _moveFocus(dir);
     }
   }
 
   void _moveFocus(int dir) {
-    if (_scope.focusedChild == null) {
-      dir > 0 ? _scope.nextFocus() : _scope.previousFocus();
-    } else {
-      dir > 0 ? _scope.nextFocus() : _scope.previousFocus();
-    }
+    final on = _scope.focusedChild;
+    if ((on == null || on.context == null) && KnobArea.enter(dir)) return;
+    dir > 0 ? _scope.nextFocus() : _scope.previousFocus();
+  }
+
+  void _startRadioPick() {
+    if (!KnobArea.enter(1, preferred: RadioPage.knobStart)) return;
+    _radioPick = true;
+    _keepRadioPick();
+  }
+
+  void _keepRadioPick() => _radioPickHide.after(const Duration(seconds: 6), _endRadioPick);
+
+  void _endRadioPick() {
+    if (!_radioPick) return;
+    _radioPick = false;
+    _radioPickHide.cancel();
+    if (mounted) _scope.focusedChild?.unfocus();
   }
 
   void _press() {
-    if (_page == MmiPage.home && _call == null) {
+    if (_page == MmiPage.home && !_callShown) {
       if (_selected.isNotEmpty) {
         final k = _selected;
         setState(() => _selected = '');
         _openKey(k);
       }
       return;
+    }
+    if (_page == MmiPage.radio && !_callShown) {
+      if (!_radioPick) {
+        _startRadioPick();
+        return;
+      }
+      _keepRadioPick();
     }
     final ctx = FocusManager.instance.primaryFocus?.context;
     if (ctx != null) Actions.maybeInvoke(ctx, const ActivateIntent());
@@ -250,7 +365,7 @@ class _MmiShellState extends State<MmiShell> {
     final k = refScale(size.width);
     final top = topBarH * k;
     final rail = railW * k;
-    final key = _call != null ? 'call' : _page.name;
+    final key = _callShown ? 'call' : _page.name;
     return ColoredBox(
       color: Mib.black,
       child: FocusScope(
@@ -259,30 +374,39 @@ class _MmiShellState extends State<MmiShell> {
           // Separate repaint areas: a ticking clock or a pressed button redraws only its own
           // part, not the whole screen (less work for the GE8300 and the memory bus).
           Positioned(left: 0, top: 0, right: 0, height: top, child: RepaintBoundary(child: Image.asset('assets/images/home_topbar.webp', fit: BoxFit.fill, cacheWidth: size.width.round()))),
-          if (_page != MmiPage.home || _call != null) Positioned(right: 28, top: 0, height: top, child: const RepaintBoundary(child: Center(child: _Clock()))),
-          Positioned(left: 0, top: 0, width: rail, bottom: 0, child: RepaintBoundary(child: _Rail(k: k, active: _call != null ? 'phone' : _page.rail, onOpen: _openKey))),
-          Positioned(
-            left: rail,
+          if (_page != MmiPage.home || _callShown) PositionedDirectional(end: 28, top: 0, height: top, child: const RepaintBoundary(child: Center(child: _Clock()))),
+          PositionedDirectional(start: 0, top: 0, width: rail, bottom: 0, child: RepaintBoundary(child: _Rail(k: k, active: _callShown ? 'phone' : _page.rail, onOpen: _openKey))),
+          PositionedDirectional(
+            start: rail,
             top: top,
-            right: 0,
+            end: 0,
             bottom: 0,
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 260),
               reverseDuration: const Duration(milliseconds: 160),
               switchInCurve: Curves.easeOutCubic,
-              child: KeyedSubtree(key: ValueKey(key), child: RepaintBoundary(child: _call != null ? InCallPage(call: _call!) : _pageView())),
+              child: KeyedSubtree(key: ValueKey(key), child: KnobArea(child: RepaintBoundary(child: _callShown ? InCallPage(call: _call!) : _pageView()))),
             ),
           ),
+          // Call going on while another page is open: slim bar, tap to return.
+          if (_call != null && _callAway)
+            PositionedDirectional(
+              start: rail,
+              end: 0,
+              top: 0,
+              height: top,
+              child: Center(child: CallBar(call: _call!, height: top - 10, onOpen: () => setState(() => _callAway = false))),
+            ),
           // Speed camera banner and volume pop-up, over every page.
-          Positioned(
-            left: rail,
-            right: 0,
+          PositionedDirectional(
+            start: rail,
+            end: 0,
             top: top + 14,
             child: Center(child: Fade(visible: _camera != null, child: _camera == null ? const SizedBox() : CameraBanner(cam: _camera!))),
           ),
-          Positioned(
-            left: rail,
-            right: 0,
+          PositionedDirectional(
+            start: rail,
+            end: 0,
             bottom: 40,
             child: Center(
               child: Fade(
@@ -291,15 +415,15 @@ class _MmiShellState extends State<MmiShell> {
               ),
             ),
           ),
-          Positioned(
-            left: rail,
-            right: 0,
+          PositionedDirectional(
+            start: rail,
+            end: 0,
             bottom: 40,
             child: Center(child: Fade(visible: _climate != null, child: _climate == null ? const SizedBox(width: 760, height: 92) : ClimateBanner(c: _climate!))),
           ),
-          Positioned(
-            left: rail,
-            right: 0,
+          PositionedDirectional(
+            start: rail,
+            end: 0,
             top: top + 14,
             child: Center(child: Fade(visible: _doors != null && _camera == null, child: _doors == null ? const SizedBox() : DoorBanner(text: _doors!))),
           ),
@@ -329,11 +453,16 @@ class _MmiShellState extends State<MmiShell> {
       MmiPage.sound => SoundPage(onFineTune: () => _open(MmiPage.equaliser)),
       MmiPage.equaliser => const EqualiserPage(),
       MmiPage.carinfo => const CarInfoPage(),
+      MmiPage.carkeys => const CarKeysPage(),
+      MmiPage.update => const UpdatePage(),
+      MmiPage.developer => DeveloperPage(onOpen: _openKey),
+      MmiPage.carlist => const CarListPage(),
       MmiPage.weather => const WeatherPage(),
       MmiPage.help => HelpPage(onOpen: _openKey),
       MmiPage.vendor => const VendorAppsPage(),
       MmiPage.health => const HealthPage(),
       MmiPage.tuning => const TuningPage(),
+      MmiPage.unitinfo => const UnitPage(),
       MmiPage.usb => UsbPage(onPlaying: () => _open(MmiPage.music)),
       MmiPage.phonelink => PhoneLinkPage(onOpen: _openKey),
       _ => CategoryPage(category: _page.name, onOpen: _openKey),
@@ -359,10 +488,10 @@ class _MmiShellState extends State<MmiShell> {
                 Bridge.changes.add('radio');
               }),
             ),
-            Padding(padding: const EdgeInsets.only(right: 18), child: MibButton(label: 'Source', icon: MibIcons.radio, width: 174, height: 63, onTap: () => _open(MmiPage.source))),
+            Padding(padding: const EdgeInsetsDirectional.only(end: 18), child: MibButton(label: 'Source', icon: MibIcons.radio, width: 174, height: 63, onTap: () => _open(MmiPage.source))),
           ],
         MmiPage.calls => [
-            Padding(padding: const EdgeInsets.only(right: 18), child: MibButton(label: 'Dial', icon: MibIcons.dialpad, width: 150, height: 63, onTap: () => _open(MmiPage.dial))),
+            Padding(padding: const EdgeInsetsDirectional.only(end: 18), child: MibButton(label: 'Dial', icon: MibIcons.dialpad, width: 150, height: 63, onTap: () => _open(MmiPage.dial))),
           ],
         _ => const [],
       };
@@ -395,13 +524,15 @@ class _Rail extends StatelessWidget {
                 duration: const Duration(milliseconds: 220),
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
+                    begin: AlignmentDirectional.centerStart,
+                    end: AlignmentDirectional.centerEnd,
                     colors: _railKeys[i] == active
                         ? const [Color(0xFF2A2A2A), Color(0xFF4A4A4A), Color(0xFF6A6A6A)]
                         : const [Color(0xFF000000), Color(0xFF1E1E1E), Color(0xFF3A3A3A)],
                   ),
-                  border: Border(
+                  border: BorderDirectional(
                     top: const BorderSide(color: Color(0xFFBBBBBB), width: 1),
-                    right: BorderSide(color: _railKeys[i] == active ? Mib.white : const Color(0xFFD8D8D8), width: 2 * k),
+                    end: BorderSide(color: _railKeys[i] == active ? Mib.white : const Color(0xFFD8D8D8), width: 2 * k),
                   ),
                 ),
                 child: Center(

@@ -31,11 +31,22 @@ class MmiFlutterActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        hideSystemBars()
+    }
+
+    private fun hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+    }
+
+    // Back from a call, the reverse camera or another app: the bars must stay hidden, or
+    // the screen gets shorter and the whole interface would change size.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
     }
 
     // The engine started at power-on (FlutterEngines.warm): the screens are ready the
@@ -56,7 +67,8 @@ class MmiFlutterActivity : FlutterActivity() {
         if (prewarmed) return "/home" // already running; the page is sent on attach
         val splash = !splashShown && page == "home"
         splashShown = true
-        return "/$page" + if (splash) "?splash=1" else ""
+        val car = runCatching { com.openlauncher.app.util.CarProfile.art() }.getOrDefault("opel")
+        return "/$page?car=$car" + if (splash) "&splash=1" else ""
     }
 
     private var channel: MethodChannel? = null
@@ -110,6 +122,10 @@ class MmiFlutterActivity : FlutterActivity() {
                     "settingsGet" -> result.success(car.settings())
                     "settingsSet" -> { car.setSetting(arg<String>("key") ?: "", call.argument<Any>("value")); result.success(null) }
                     "system" -> { car.system(arg<String>("what") ?: ""); result.success(null) }
+                    // What this unit is and which features MMI does itself, leaves to the unit's apps, or hides.
+                    "unitGet" -> scope.launch {
+                        result.success(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.openlauncher.app.util.UnitProfile.describe(this@MmiFlutterActivity) })
+                    }
                     "radioGet" -> result.success(car.radio())
                     "radioTune" -> {
                         TwBridge.radioTune(arg<Boolean>("am") == true, (arg<Number>("freq") ?: 98.5).toFloat())
@@ -128,6 +144,12 @@ class MmiFlutterActivity : FlutterActivity() {
                     }
                     "radioLocal" -> { result.success(com.openlauncher.app.util.CarCore.radioToggleLocal()) }
                     "radioSave" -> { car.radioSave(arg<Int>("slot") ?: 0); result.success(null) }
+                    // Dash buttons 1-6: tune the favourite saved in that place on the Radio page.
+                    "radioPreset" -> {
+                        val f = TwBridge.radioPresets().getOrNull(arg<Int>("slot") ?: -1)?.takeIf { it > 0f }
+                        if (f != null) TwBridge.radioTune(f > 200f, f)
+                        result.success(f != null)
+                    }
                     "appsGet" -> scope.launch {
                         result.success(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { car.apps() })
                     }
@@ -157,15 +179,41 @@ class MmiFlutterActivity : FlutterActivity() {
                     "source" -> { car.source(arg<String>("key") ?: ""); result.success(null) }
                     "btGet" -> result.success(car.bt())
                     "carGet" -> result.success(carInfo())
+                    "updateGet" -> result.success(UpdateFlow.state(this))
+                    // Developer page: PIN and the vendor car list (read only).
+                    "devPin" -> {
+                        val pin = arg<String>("pin") ?: ""
+                        result.success(when (arg<String>("action")) {
+                            "set" -> DevPin.set(this, pin)
+                            "check" -> DevPin.check(this, pin)
+                            else -> DevPin.isSet(this)
+                        })
+                    }
+                    "carListGet" -> result.success(com.openlauncher.app.util.CarList.list(this, arg<String>("path") ?: "2"))
+                    "updateCheck" -> { UpdateFlow.check(); result.success(null) }
+                    "updateRun" -> { UpdateFlow.run(applicationContext); result.success(null) }
                     "phoneLinkGet" -> {
                         val st = com.openlauncher.app.util.PhoneLink.status.value
                         result.success(mapOf(
                             "installed" to com.openlauncher.app.util.PhoneLink.installed(this),
                             "connected" to st.connected, "mode" to st.mode,
                             "auto" to com.openlauncher.app.util.PhoneLink.autoOpen(this),
+                            "airplay" to com.openlauncher.app.util.AirPlayLink.let { ap ->
+                                val a = ap.state.value
+                                mapOf(
+                                    "installed" to ap.available(this), "running" to a.running, "mirroring" to a.mirroring,
+                                    "audio" to a.audio, "video" to a.video, "title" to a.title, "artist" to a.artist, "name" to a.name,
+                                )
+                            },
                         ))
                     }
                     "phoneLinkOpen" -> result.success(com.openlauncher.app.util.PhoneLink.open(this))
+                    "airplayOpen" -> {
+                        // The iPhone's screen, when it is mirroring or playing a video.
+                        val ap = com.openlauncher.app.util.AirPlayLink
+                        val st = ap.state.value
+                        result.success((st.mirroring || st.video) && ap.open(this))
+                    }
                     "phoneGet" -> {
                         val ph = TwBridge.phone.value
                         result.success(mapOf(
@@ -270,7 +318,8 @@ class MmiFlutterActivity : FlutterActivity() {
         push("media", kotlinx.coroutines.flow.combine(com.openlauncher.app.service.MediaListenerService.nowPlaying, TwBridge.btTrack, com.openlauncher.app.util.UsbMusic.state) { a, b, u -> listOf(a?.title, a?.artist, a?.isPlaying, a?.albumArt?.generationId, b?.title, b?.playing, u.song?.id, u.playing) }, 300)
         push("radio", kotlinx.coroutines.flow.combine(TwBridge.radio, com.openlauncher.app.util.CarCore.radio) { a, b -> a to b }, 250)
         push("calls", TwBridge.call.map { it.state })
-        push("phonelink", com.openlauncher.app.util.PhoneLink.status)
+        push("phonelink", kotlinx.coroutines.flow.combine(com.openlauncher.app.util.PhoneLink.status, com.openlauncher.app.util.AirPlayLink.state) { a, b -> a to b })
+        push("unit", com.openlauncher.app.util.UnitProfile.version)
         push("phone", kotlinx.coroutines.flow.combine(TwBridge.phoneConnected, TwBridge.phone) { a, b -> a to b })
         push("car", kotlinx.coroutines.flow.combine(com.openlauncher.app.util.CarCore.data, com.openlauncher.app.util.CarInfoLink.info) { a, b -> a to b }, 1000)
         // Doors: a banner while any is open.
@@ -337,14 +386,28 @@ class MmiFlutterActivity : FlutterActivity() {
         intent.getStringExtra("flutter_page")?.let { channel?.invokeMethod("page", it) }
     }
 
+    // GPS while MMI's screens are visible (speed, weather, the map), as the classic
+    // screens do; navigation and AirPlay hold their own while they need it.
+    override fun onStart() {
+        super.onStart()
+        com.openlauncher.app.util.CarLocation.acquire(this, "flutter-ui")
+    }
+
+    override fun onStop() {
+        com.openlauncher.app.util.CarLocation.release("flutter-ui")
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
+        com.openlauncher.app.util.CarCore.screensInFront = true
         com.openlauncher.app.util.CarCore.vendorRadioPresent = (application as CarApp).vendorEnabled("com.tw.radio")
     }
 
     override fun onPause() {
         resumed = false
+        com.openlauncher.app.util.CarCore.screensInFront = false
         super.onPause()
     }
 
@@ -371,8 +434,7 @@ class MmiFlutterActivity : FlutterActivity() {
     // drop those so turning the knob never skips songs.
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || event.keyCode == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
-            val k = com.openlauncher.app.util.CarCore.lastKey.value
-            if (k != null && k.code in setOf(5, 6, 19, 21) && System.currentTimeMillis() - k.at < 600) return true
+            if (com.openlauncher.app.util.CarCore.knobEcho()) return true
         }
         return super.dispatchKeyEvent(event)
     }
@@ -474,7 +536,8 @@ internal object FlutterEngines {
     fun warm(c: Context) {
         if (running || !MmiFlutterActivity.isOn(c)) return
         val engine = get(c)
-        engine.navigationChannel.setInitialRoute("/home")
+        // The car picture goes with the first frame (no Opel flashing up on another car).
+        engine.navigationChannel.setInitialRoute("/home?car=" + runCatching { com.openlauncher.app.util.CarProfile.art() }.getOrDefault("opel"))
         engine.dartExecutor.executeDartEntrypoint(io.flutter.embedding.engine.dart.DartExecutor.DartEntrypoint.createDefault())
     }
 }

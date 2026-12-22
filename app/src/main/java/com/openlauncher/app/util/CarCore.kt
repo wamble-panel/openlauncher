@@ -115,10 +115,12 @@ object CarCore {
      * accepted MMI. Used for the radio and the reverse-mute setting, with the same
      * commands the vendor apps send. Returns false when not available.
      */
+    private var writeMethod: java.lang.reflect.Method? = null
     fun write(what: Int, arg1: Int, arg2: Int): Boolean {
         val util = tw ?: return false
         return runCatching {
-            util.javaClass.getMethod("write", Int::class.java, Int::class.java, Int::class.java).invoke(util, what, arg1, arg2)
+            val m = writeMethod ?: util.javaClass.getMethod("write", Int::class.java, Int::class.java, Int::class.java).also { writeMethod = it }
+            m.invoke(util, what, arg1, arg2)
             true
         }.getOrDefault(false)
     }
@@ -150,6 +152,7 @@ object CarCore {
             // Every button press is logged (capped), so each panel button's code can be mapped.
             val key = CarKey(m.arg2, m.arg1, System.currentTimeMillis())
             _lastKey.value = key
+            knob.onKey(key.code, key.press, android.os.SystemClock.elapsedRealtime())
             _keys.tryEmit(key)
             if (keysLogged++ < 400) TwBridge.log("CARKEY code=${m.arg2} press=${m.arg1}")
         }
@@ -183,6 +186,9 @@ object CarCore {
 
     /** Raise GM CAN-box frames (0x0501, arg1 = frame id). */
     private fun canBox(id: Int, b: ByteArray) {
+        // Only on the cars these decoders were made for (CarProfile): on any other car the
+        // same frame numbers mean something else, and the Car Info Service has its data.
+        if (id == 0x24) { if (!CarProfile.raiseDoors) return } else if (!CarProfile.gmFrames) return
         when (id) {
             0x4A -> when (u(b, 0)) {
                 1 -> if (b.size >= 6) update { it.copy(tyresKpa = (2..5).map { i -> u(b, i) * 4 }) }
@@ -204,7 +210,7 @@ object CarCore {
                 if (v and 0x20 != 0) doors = doors or 8
                 if (v and 0x08 != 0) doors = doors or 16
                 if (v and 0x04 != 0) doors = doors or 32
-                update { it.copy(doors = doors) }
+                update { it.copy(doors = CarProfile.mapDoors(doors)) }
             }
             // Doors on this box (Astra J, Raise): frame 0x14 (also 0x38 on other GM boxes),
             // b0 bit7 FL, bit6 FR, bit5 RL, bit4 RR, bit3 trunk, as the vendor service reads it.
@@ -216,7 +222,7 @@ object CarCore {
                 if (v and 0x20 != 0) doors = doors or 4
                 if (v and 0x10 != 0) doors = doors or 8
                 if (v and 0x08 != 0) doors = doors or 16
-                update { it.copy(doors = doors) }
+                update { it.copy(doors = CarProfile.mapDoors(doors)) }
             }
             0x68 -> if (b.size >= 3) update {
                 it.copy(speedKmh = u(b, 0).takeIf { s -> s != 255 }, rangeKm = be16(b, 1).takeIf { r -> r != 0xFFFF } ?: it.rangeKm)
@@ -258,28 +264,32 @@ object CarCore {
      * 3 next favourite, 4 previous favourite, 9 seek down, 10 seek up. Only answered
      * when the vendor radio app is gone, so the two never both act.
      */
-    private val main = Handler(android.os.Looper.getMainLooper())
-    private val KNOB_KEYS = setOf(5, 6, 19, 21)
-
-    /** True when the big knob (or side keys) was turned within [windowMs] before [now]. */
-    private fun knobTurnedRecently(now: Long, windowMs: Long): Boolean =
-        _lastKey.value?.let { it.code in KNOB_KEYS && now - it.at in -windowMs..windowMs } == true
-
     private fun radioCommand(cmd: Int) {
         if (vendorRadioPresent) return
-        val at = System.currentTimeMillis()
-        // The MCU turns every knob step into a radio next / previous while radio is still the
-        // car's source, on any page. The knob belongs to the page it is on (the Radio page tunes
-        // by itself), so drop those. The key may land just after the command: wait a moment.
-        main.postDelayed({
-            if (knobTurnedRecently(at, 400)) return@postDelayed
-            when (cmd) {
-                3, 4 -> TwBridge.radioNextFavourite(cmd == 3)
-                9 -> TwBridge.radioSeek(false)
-                10 -> TwBridge.radioSeek(true)
-            }
-        }, 120)
+        // The car service turns knob steps into radio commands too, on any page. While MMI's
+        // screens are in front they already use the knob (highlight, or tuning on Radio), so
+        // that echo must not also change the station. It can arrive just before the key
+        // itself: decide a moment later.
+        if (screensInFront) main.postDelayed({ if (!knobEcho()) runRadioCommand(cmd) }, 100)
+        else runRadioCommand(cmd)
     }
+
+    private fun runRadioCommand(cmd: Int) {
+        when (cmd) {
+            3, 4 -> TwBridge.radioNextFavourite(cmd == 3)
+            9 -> TwBridge.radioSeek(false)
+            10 -> TwBridge.radioSeek(true)
+        }
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val knob = KnobArbiter()
+
+    /** MMI's screens (new or classic) are in front. Set by the activities. */
+    @Volatile var screensInFront = false
+
+    /** True when a command or media key arriving now is only the echo of a knob turn. */
+    fun knobEcho(): Boolean = knob.isEcho(android.os.SystemClock.elapsedRealtime())
 
     /** True while the vendor radio app is installed and enabled. */
     @Volatile var vendorRadioPresent = true

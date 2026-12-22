@@ -1,4 +1,7 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/widgets.dart' hide Text;
+import '../car_art.dart';
+import '../i18n.dart';
+import '../unit.dart';
 import '../theme/mib.dart';
 import '../theme/mib_icons.dart';
 import '../widgets/pressable.dart';
@@ -15,6 +18,9 @@ class HomeTile {
 
 const _gold = Color(0xFFE8C25A), _amber = Color(0xFFF0A030), _silver = Color(0xFFD9DCE0);
 const _blue = Color(0xFF3FA9F5), _lime = Color(0xFFD8E05A), _red = Color(0xFFE5304A);
+
+/// The tiles this unit can use (unit.dart): e.g. no RADIO on a unit without a tuner.
+List<HomeTile> shownHomeTiles() => [for (final t in homeTiles) if (keyShown(t.key)) t];
 
 const homeTiles = [
   HomeTile('radio', 'RADIO', MibIcons.cell_tower, 'radio', _gold),
@@ -52,11 +58,50 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final _pager = PageController();
   int _page = 0;
+  // Tile pictures are decoded together first, then fade in at once (decoded one by
+  // one they popped in in a ragged order). Once done, later visits show them at once.
+  static bool _artReady = false;
+  bool _loading = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_artReady || _loading) return;
+    _loading = true;
+    final w = (_artW * refScale(MediaQuery.sizeOf(context).width) * MediaQuery.devicePixelRatioOf(context)).round();
+    // Never wait more than 1.5 s: a slow or missing picture must not keep the others hidden.
+    Future.wait([for (final t in homeTiles) precacheImage(homeArt(t, w), context)])
+        .timeout(const Duration(milliseconds: 1500))
+        .then((_) {}, onError: (_) {})
+        .whenComplete(() {
+      _artReady = true;
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    carArt.addListener(_carArtChanged);
+    unit.addListener(_carArtChanged);
+  }
+
+  void _carArtChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    carArt.removeListener(_carArtChanged);
+    unit.removeListener(_carArtChanged);
+    _pager.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(HomePage old) {
     super.didUpdateWidget(old);
-    final i = homeTiles.indexWhere((t) => t.key == widget.selected);
+    final i = shownHomeTiles().indexWhere((t) => t.key == widget.selected);
     if (i >= 0 && i ~/ 8 != _page) _pager.animateToPage(i ~/ 8, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic);
   }
 
@@ -67,26 +112,27 @@ class _HomePageState extends State<HomePage> {
       final h = c.maxHeight;
       final tileTop = (_tileTop - topBarH) * k;
       final tileH = (h - tileTop - _tileBottomGap * k - _rowGap * k) / 2;
-      final pages = (homeTiles.length + 7) ~/ 8;
+      final tiles = shownHomeTiles();
+      final pages = (tiles.length + 7) ~/ 8;
       return Stack(children: [
         PageView.builder(
           controller: _pager,
           itemCount: pages,
           onPageChanged: (p) => setState(() => _page = p),
           itemBuilder: (context, page) => Stack(children: [
-            for (var i = 0; i < 8 && page * 8 + i < homeTiles.length; i++)
-              Positioned(
-                left: (_tileX[i % 4] - railW) * k,
+            for (var i = 0; i < 8 && page * 8 + i < tiles.length; i++)
+              PositionedDirectional(
+                start: (_tileX[i % 4] - railW) * k,
                 top: tileTop + (tileH + _rowGap * k) * (i ~/ 4),
                 width: _tileW[i % 4] * k,
                 height: tileH,
-                child: _Tile(homeTiles[page * 8 + i], homeTiles[page * 8 + i].key == widget.selected, k, () => widget.onOpen(homeTiles[page * 8 + i].key)),
+                child: _Tile(tiles[page * 8 + i], tiles[page * 8 + i].key == widget.selected, k, _artReady, () => widget.onOpen(tiles[page * 8 + i].key)),
               ),
           ]),
         ),
         for (var i = 0; i < pages; i++)
-          Positioned(
-            left: ((i == 0 ? 1009.0 : 1062.0 + (i - 1) * 53) - railW) * k,
+          PositionedDirectional(
+            start: ((i == 0 ? 1009.0 : 1062.0 + (i - 1) * 53) - railW) * k,
             top: h - 26 * k,
             width: (i == 0 ? 28 : 27) * k,
             height: 11 * k,
@@ -101,11 +147,17 @@ class _HomePageState extends State<HomePage> {
 
 }
 
+/// The picture for [tile], decoded [width] px wide (the size shown).
+/// The CAR tile shows this unit's own car (car_art.dart).
+ImageProvider homeArt(HomeTile tile, int width) => ResizeImage.resizeIfNeeded(
+    width, null, AssetImage(tile.art == 'car' ? carTileAsset(carArt.value) : 'assets/images/home_art_${tile.art}.webp'));
+
 class _Tile extends StatelessWidget {
-  const _Tile(this.tile, this.selected, this.k, this.onTap);
+  const _Tile(this.tile, this.selected, this.k, this.artReady, this.onTap);
   final HomeTile tile;
   final bool selected;
   final double k;
+  final bool artReady;
   final VoidCallback onTap;
 
   @override
@@ -135,9 +187,13 @@ class _Tile extends StatelessWidget {
               top: artTop,
               width: _artW * k,
               height: _artH * k,
-              child: Image.asset('assets/images/home_art_${tile.art}.webp', fit: BoxFit.contain, filterQuality: FilterQuality.medium,
-                  // Decoded at the size shown (a third of the file): less memory traffic on the A133.
-                  cacheWidth: (_artW * k * MediaQuery.devicePixelRatioOf(context)).round()),
+              child: AnimatedOpacity(
+                opacity: artReady ? 1 : 0,
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOut,
+                // Decoded at the size shown (a third of the file): less memory traffic on the A133.
+                child: Image(image: homeArt(tile, (_artW * k * MediaQuery.devicePixelRatioOf(context)).round()), fit: BoxFit.contain, filterQuality: FilterQuality.medium),
+              ),
             ),
             Positioned(
               left: 0,

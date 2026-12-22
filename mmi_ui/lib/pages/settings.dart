@@ -1,4 +1,6 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/widgets.dart' hide Text;
+import '../car_art.dart';
+import '../i18n.dart';
 import '../bridge.dart';
 import '../live.dart';
 import '../perf.dart';
@@ -159,25 +161,63 @@ class _CategoryPageState extends State<CategoryPage> with Live<CategoryPage>, Se
           open('Maps and offline data', 'classic:NAV'),
         ],
       'carset' => [
+          // The car the unit is set up for (vendor car list, read only).
+          MibRow(
+            label: 'Car',
+            value: (v('carName', null) as String?) ?? 'Not found in the car list',
+            sub: v('carBox', null) == null ? null : 'CAN box: ${v('carBox', '')}',
+          ),
+          MibRow(
+            label: 'Car picture',
+            value: v('carPicture', null) != null ? 'Your photo' : null,
+            sub: 'Your own: put car.png in the MMI folder (unit storage)',
+          ),
+          if (v('carPicture', null) == null) ...[
+            const SizedBox(height: 10),
+            MibSegmented(
+              options: const ['Automatic', 'Opel', 'Nissan Sunny', 'None'],
+              selected: const ['auto', 'opel', 'sunny', 'none'].indexOf('${v('carArtSetting', 'auto')}').clamp(0, 3),
+              onSelect: (i) async {
+                final a = const ['auto', 'opel', 'sunny', 'none'][i];
+                setState(() => live = {...?live, 'carArtSetting': a});
+                await Bridge.call('settingsSet', {'key': 'carArt', 'value': a});
+                // The host resolves Automatic to this car's picture.
+                final m = await Bridge.call<Map<Object?, Object?>>('settingsGet');
+                carArt.value = m?['carArt'] as String? ?? 'opel';
+                if (mounted && m != null) setState(() => live = m);
+              },
+            ),
+            const SizedBox(height: 10),
+          ],
+          open('Car buttons', 'carkeys', icon: MibIcons.tune, sub: 'give unknown steering-wheel or dash buttons a job'),
           open('Car information', 'carinfo', icon: MibIcons.directions_car),
           open('Diagnostics', 'classic:DIAGNOSTICS', icon: MibIcons.build),
           open('Climate', 'classic:DASHBOARD', icon: MibIcons.mode_fan),
         ],
       'language' => [
+          // MMI's own language (Android's stays as it is).
+          const MibCaption('MMI language', top: 14),
+          MibSegmented(
+            options: const ['English', 'العربية'],
+            selected: v('lang', 'en') == 'ar' ? 1 : 0,
+            onSelect: (i) {
+              final l = i == 1 ? 'ar' : 'en';
+              set('lang', l);
+              lang.value = l;
+            },
+          ),
+          const SizedBox(height: 18),
           system('Language', 'language', sub: 'system language and region'),
           system('Keyboard', 'keyboard'),
           system('Date and time', 'date'),
         ],
       'system' => [
-          open('Software update', 'classic:SYSTEM_SET', icon: MibIcons.sync),
-          open('Storage', 'classic:SYSTEM_SET', icon: MibIcons.storage),
-          toggle('OpenGL ES graphics', 'gles', sub: 'try if pages stutter; used from the next start'),
-          MibRow(label: 'Classic MMI', sub: 'switch back to the previous screens', trailing: MibToggle(value: false, onChanged: (_) => Bridge.call('classic'))),
+          open('This unit', 'unitinfo', icon: MibIcons.devices, sub: 'what MMI found on this head unit, by itself'),
+          open('Software update', 'update', icon: MibIcons.sync),
+          open('Storage', 'update', icon: MibIcons.storage),
           MibRow(label: 'Version', value: '${v('version', '')}'),
-          open('System tuning', 'tuning', icon: MibIcons.build, sub: 'root speed-up, disable vendor apps, firmware backup'),
-          open('Unit health', 'health', icon: MibIcons.device_thermostat, sub: 'chip temperatures, speed and memory'),
-          open('Vendor apps', 'vendor', icon: MibIcons.apps, sub: 'which ones MMI replaces; disable them one by one'),
-          const _DevSend(),
+          const DevSend(),
+          open('Developer', 'developer', icon: MibIcons.lock, sub: 'for the owner only; opens with your PIN'),
         ],
       _ => <Widget>[],
     };
@@ -187,13 +227,13 @@ class _CategoryPageState extends State<CategoryPage> with Live<CategoryPage>, Se
 
 /// Sends the unit's car software and system facts to the developer's private repo
 /// (one tap; GitHub asks for a one-time code on the first send). Shows progress.
-class _DevSend extends StatefulWidget {
-  const _DevSend();
+class DevSend extends StatefulWidget {
+  const DevSend({super.key});
   @override
-  State<_DevSend> createState() => _DevSendState();
+  State<DevSend> createState() => _DevSendState();
 }
 
-class _DevSendState extends State<_DevSend> with Live<_DevSend> {
+class _DevSendState extends State<DevSend> with Live<DevSend> {
   @override
   String get liveMethod => 'devStatus';
   @override
@@ -203,8 +243,8 @@ class _DevSendState extends State<_DevSend> with Live<_DevSend> {
   Widget build(BuildContext context) {
     final running = live?['running'] == true;
     return MibRow(
-      label: running ? 'Sending unit data…' : 'Send unit data to developer',
-      sub: (live?['status'] as String?) ?? 'Car software and system details, to your private repo',
+      label: running ? 'Moving everything over…' : 'Move everything over to Claude',
+      sub: (live?['status'] as String?) ?? 'Connect Wi-Fi and tap: all car apps and their functions, to your private repo',
       icon: MibIcons.sync,
       height: 96,
       onTap: running ? null : () async {
@@ -365,7 +405,8 @@ class _Smoothness extends StatelessWidget {
     return MibRow(
       label: 'Smoothness',
       value: '$verdict · ${slow.toStringAsFixed(0)} % slow frames',
-      sub: 'average ${(s['avgMs'] ?? 0).toStringAsFixed(1)} ms per frame, worst ${(s['worstMs'] ?? 0).toStringAsFixed(0)} ms (16.7 ms = 60 fps)',
+      sub: '${(s['fps'] ?? 0).toStringAsFixed(0)} fps · 95 % of frames under ${(s['p95Ms'] ?? 0).toStringAsFixed(1)} ms · worst ${(s['worstMs'] ?? 0).toStringAsFixed(0)} ms '
+          '(${(s['worstBuildMs'] ?? 0) >= (s['worstRasterMs'] ?? 0) ? 'building' : 'drawing'}) · 16.7 ms = 60 fps',
     );
   }
 }

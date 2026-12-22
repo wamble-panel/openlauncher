@@ -10,26 +10,61 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /**
- * Packs just the vendor's car software (Bluetooth, radio, music, steering-wheel,
- * car service) plus the system library they share into zips small enough for a
- * browser upload. They land in MMI's reports folder, which the MMI file picker
- * offers to the browser.
+ * Packs the unit's car software for study: every app that came with the unit or belongs
+ * to its makers, the car libraries, and a map of what each app offers (screens, services,
+ * broadcasts). Zips stay small enough for GitHub and land in MMI's reports folder, which
+ * [DevUpload] sends. Google's apps, web engines, theme overlays and apps the driver
+ * installed are left out: nothing to learn there, and they are most of the size.
  */
 object CarAppsExport {
-    // Only what hasn't been received yet. Already in: Bluetooth, music, radio, steering
-    // wheel, service, reverse, climate, CarSetting, EQ, car info, car choice, AUX, the
-    // vendor home ("Theme"), CarMate and framework.jar. Now: the phone-link app
-    // (CarPlay / Android Auto), camera / DVR / TV / colour apps and the boot animation.
-    private val PACKAGES = listOf(
-        "com.zjinnova.zlink", "com.tw.rightview", "com.tw.dvr", "com.tw.tv", "com.tw.color",
-        "com.tw.bootanimation", "com.tw.radio.theme",
-        // Car-data side: TPMS, CAN-box UART and the car apps bundle.
-        "com.dofun.tpms", "com.tw.canuart", "com.tw.carapps",
+    private val MAKERS = listOf("com.tw.", "com.dofun.", "com.zjinnova.", "com.unisound.", "com.szchoiceway.", "com.hcn.", "cn.cardoor.")
+    private val LEAVE_OUT = listOf(
+        "com.google.", "com.android.vending", "com.android.chrome", "com.android.webview", "com.facebook.",
+        "android.overlay.", "android.auto_generated_rro", "com.android.theme.", "com.android.internal.", "com.openlauncher.",
     )
+
+    /** Whether [pkg] is worth sending; [preinstalled] = it is part of the unit's system. */
+    fun wanted(pkg: String, preinstalled: Boolean): Boolean = when {
+        MAKERS.any { pkg.startsWith(it) } -> true
+        LEAVE_OUT.any { pkg.startsWith(it) } -> false
+        else -> preinstalled
+    }
+
+    private fun apps(context: Context): List<android.content.pm.ApplicationInfo> =
+        context.packageManager.getInstalledApplications(0)
+            .filter { wanted(it.packageName, it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0) }
+            // The makers' own apps first: a send that is cut short has brought the best part.
+            .sortedWith(compareBy({ a -> MAKERS.none { a.packageName.startsWith(it) } }, { it.packageName }))
+
+    /** What every sent app offers: screens, services, broadcasts, providers, permissions. */
+    private fun functions(context: Context, apps: List<android.content.pm.ApplicationInfo>): String = buildString {
+        val pm = context.packageManager
+        fun list(kind: String, items: Array<out android.content.pm.ComponentInfo>?) = items?.forEach {
+            append("  ").append(kind).append(' ').append(it.name)
+            if (it.exported) append("  [open to other apps]")
+            if (!it.enabled) append("  [off]")
+            append('\n')
+        }
+        apps.forEach { ai ->
+            append("\n==== ").append(ai.packageName).append(" · ").append(ai.loadLabel(pm)).append(" · ").append(ai.sourceDir).append('\n')
+            // Asked for one kind at a time: a big app's full answer can be too large for one call.
+            fun info(flag: Int) = runCatching { pm.getPackageInfo(ai.packageName, flag or android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS) }.getOrNull()
+            info(0)?.let { append("  version ").append(it.versionName).append('\n') }
+            list("screen", info(android.content.pm.PackageManager.GET_ACTIVITIES)?.activities)
+            list("service", info(android.content.pm.PackageManager.GET_SERVICES)?.services)
+            list("receiver", info(android.content.pm.PackageManager.GET_RECEIVERS)?.receivers)
+            list("provider", info(android.content.pm.PackageManager.GET_PROVIDERS)?.providers)
+            info(android.content.pm.PackageManager.GET_PERMISSIONS)?.requestedPermissions?.forEach { append("  uses ").append(it).append('\n') }
+        }
+    }
+
     /** Loose files: the per-car data names CarInfoService uses for this car. */
     private val EXTRA_FILES = listOf(
         "/system/etc/CarServiceTheme.apk",
         "/sdcard/.ResourcePicture/Apk/CarServiceTheme.apk",
+        // The system side of the car library and the knob / key handling.
+        "/system/framework/framework.jar",
+        "/system/framework/services.jar",
     )
     // GitHub's web upload takes files up to 25 MB: parts stay well below that.
     private const val PART_LIMIT = 20L * 1024 * 1024
@@ -47,22 +82,21 @@ object CarAppsExport {
     suspend fun export(context: Context, onProgress: (String) -> Unit): List<String>? = withContext(Dispatchers.IO) {
         val out = dir(context)
         out.listFiles { f -> f.name.startsWith("mmi-car-apps") }?.forEach { it.delete() }
-        val pm = context.packageManager
+        val apps = apps(context)
         val files = ArrayList<Pair<String, File>>()
-        PACKAGES.forEach { pkg ->
+        apps.forEach { ai ->
             runCatching {
-                val ai = pm.getApplicationInfo(pkg, 0)
                 val apks = listOf(ai.sourceDir) + (ai.splitSourceDirs?.toList() ?: emptyList())
-                apks.forEachIndexed { i, p -> files += "apps/$pkg${if (i == 0) "" else ".split$i"}.apk" to File(p) }
+                apks.forEachIndexed { i, p -> files += "apps/${ai.packageName}${if (i == 0) "" else ".split$i"}.apk" to File(p) }
                 // Preinstalled apps often keep their code beside the APK in oat/<arch>/.
                 File(ai.sourceDir).parentFile?.let { File(it, "oat") }?.walkTopDown()?.filter { it.isFile && it.canRead() }
-                    ?.forEach { files += "apps/$pkg/oat/${it.parentFile?.name}/${it.name}" to it }
+                    ?.forEach { files += "apps/${ai.packageName}/oat/${it.parentFile?.name}/${it.name}" to it }
             }
         }
         EXTRA_FILES.map(::File).filter { it.isFile && it.canRead() }.forEach { f ->
             files += "files" + f.path to f
         }
-        // The car library's native side, if readable (framework.jar is already in).
+        // The car library's native side, if readable.
         nativeLibs().filter { it.name.contains("twutil", ignoreCase = true) || it.name.startsWith("libtw") }
             .forEach { files += "lib/${it.parentFile?.name}/${it.name}" to it }
         // ZLink's saved CarPlay / Android Auto pairings and settings. Its APK is already
@@ -71,32 +105,47 @@ object CarAppsExport {
         if (zlinkData != null) files += "zlink/zlink-data.tar" to zlinkData
         // What the firmware build needs to know: partitions, boot-time services, build.
         runCatching { File(out, "mmi-system.txt").writeText(systemReport()) }
+        runCatching { File(out, "mmi-functions.txt").writeText(functions(context, apps)) }
         if (files.isEmpty()) return@withContext null
+        // The zips wait on the unit until they are sent: never fill its storage up.
+        val mb = files.sumOf { it.second.length() } / (1024 * 1024)
+        val free = out.usableSpace / (1024 * 1024)
+        if (free < mb + 200) throw java.io.IOException("needs ${mb + 200} MB free on the unit, there are $free MB")
 
         val names = ArrayList<String>()
         var part = 0
         var zip: ZipOutputStream? = null
         var current: File? = null
         var entries = 0
+        // Every finished zip is opened again and must hold exactly what was written.
+        fun closeAndCheck() {
+            val z = zip ?: return
+            z.close()
+            val f = current ?: return
+            val found = java.util.zip.ZipFile(f).use { it.size() }
+            if (found != entries) throw java.io.IOException("${f.name}: $found of $entries entries readable")
+        }
         fun next() {
-            zip?.close()
+            closeAndCheck()
             part++
             current = File(out, "mmi-car-apps-$part.zip").also { names += it.name }
             zip = ZipOutputStream(current!!.outputStream().buffered())
             entries = 0
         }
+        // A write error stops the export: a half-written entry would leave a broken zip.
         fun add(name: String, write: (java.io.OutputStream) -> Unit) {
-            runCatching {
-                zip!!.putNextEntry(ZipEntry(name))
-                write(zip!!)
-                zip!!.closeEntry()
-                zip!!.flush()
-                entries++
-            }
+            zip!!.putNextEntry(ZipEntry(name))
+            write(zip!!)
+            zip!!.closeEntry()
+            zip!!.flush()
+            entries++
         }
+        // What went in (size and SHA-256 of each original file) and what could not be read.
+        val manifest = StringBuilder("MMI export manifest (path, bytes, sha256)\n")
+        val skipped = ArrayList<String>()
         next()
         files.forEachIndexed { i, (path, file) ->
-            withContext(Dispatchers.Main) { onProgress("Packing ${i + 1} / ${files.size}…") }
+            withContext(Dispatchers.Main) { onProgress("Packing ${i + 1} of ${files.size} ($mb MB)…") }
             val size = file.length()
             if (size > PART_LIMIT) {
                 // Too big for one upload: split into numbered pieces, each in its own zip.
@@ -122,11 +171,22 @@ object CarAppsExport {
                 next()
             } else {
                 // Start a new part when this file would push the current one over the limit.
+                val input = runCatching { file.inputStream() }.getOrNull()
+                if (input == null) {
+                    skipped += path
+                    return@forEachIndexed
+                }
                 if (entries > 0 && current!!.length() + size > PART_LIMIT) next()
-                add(path) { o -> file.inputStream().use { it.copyTo(o) } }
+                add(path) { o -> input.use { it.copyTo(o) } }
             }
         }
-        zip?.close()
+        closeAndCheck()
+        files.forEach { (path, file) ->
+            if (path !in skipped) manifest.append(path).append('\t').append(file.length()).append('\t')
+                .append(runCatching { AppUpdater.sha256(file) }.getOrDefault("?")).append('\n')
+        }
+        if (skipped.isNotEmpty()) manifest.append("\nNot readable, left out:\n").append(skipped.joinToString("\n")).append('\n')
+        File(out, "mmi-export-manifest.txt").writeText(manifest.toString())
         // The raw ZLink tar is now inside the zip parts; don't leave it to upload loose.
         zlinkData?.delete()
         names

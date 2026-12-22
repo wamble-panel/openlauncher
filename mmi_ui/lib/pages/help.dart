@@ -1,4 +1,5 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/widgets.dart' hide Text;
+import '../i18n.dart';
 import '../theme/mib.dart';
 import '../theme/mib_icons.dart';
 import '../widgets/mib_widgets.dart';
@@ -9,7 +10,7 @@ class HelpPage extends StatelessWidget {
   final ValueChanged<String> onOpen;
 
   static const _tips = [
-    (MibIcons.radio, 'Knob', 'Turn to move the white outline, press to choose. On Radio, turning tunes.'),
+    (MibIcons.radio, 'Knob', 'Turn to move the white outline, press to choose. On Radio, turning tunes; press to choose a favourite.'),
     (MibIcons.arrow_back, 'BACK', 'Goes to the page before. The home key always goes home.'),
     (MibIcons.cell_tower, 'RADIO · MEDIA · PHONE', 'Open their pages from anywhere.'),
     (MibIcons.equalizer, 'TONE', 'Opens Sound: equaliser, presets and speed-dependent volume.'),
@@ -36,7 +37,7 @@ class HelpPage extends StatelessWidget {
             ),
           ]),
         ),
-      MibRow(label: 'Software update', icon: MibIcons.sync, onTap: () => onOpen('classic:SYSTEM_SET')),
+      MibRow(label: 'Software update', icon: MibIcons.sync, onTap: () => onOpen('update')),
     ]);
   }
 }

@@ -1,24 +1,22 @@
 // Renders every Flutter page at the car screen's size (1280 × 800, mdpi) into
 // goldens/<page>.png with sample data, to compare with the designs:
 //   flutter test --update-goldens
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mmi_ui/bridge.dart';
+import 'package:mmi_ui/car_art.dart';
+import 'package:mmi_ui/unit.dart';
+import 'dart:async';
+import 'dart:io';
 import 'package:mmi_ui/main.dart';
+import 'package:mmi_ui/pages/home.dart';
 import 'package:mmi_ui/shell/shell.dart';
+import 'fonts.dart';
 
-Future<void> _fonts() async {
-  final roboto = FontLoader('Roboto')
-    ..addFont(rootBundle.load('assets/fonts/Roboto-400.ttf'))
-    ..addFont(rootBundle.load('assets/fonts/Roboto-500.ttf'));
-  await roboto.load();
-  await (FontLoader('MibSymbols')..addFont(rootBundle.load('assets/fonts/MibSymbols.ttf'))).load();
-}
 
 final _demo = <String, Object?>{
   'phoneGet': {'connected': true, 'name': 'iPhone', 'battery': 4, 'signal': 3, 'music': 'Blinding Lights'},
-  'phoneLinkGet': {'installed': true, 'connected': true, 'mode': 'carplay_wireless', 'auto': true},
+  'phoneLinkGet': {'installed': true, 'connected': true, 'mode': 'carplay_wireless', 'auto': true, 'airplay': {'installed': true, 'running': true, 'name': 'MMI'}},
   'usbGet': {
     'scanning': false, 'count': 214,
     'items': [
@@ -63,12 +61,24 @@ final _demo = <String, Object?>{
     ],
   },
   'eqGet': {'levels': [200, 200, 200, 200, 200], 'min': -1500, 'max': 1500, 'preset': 'Custom', 'speedVolume': 2},
+  'unitGet': {
+    'platform': 'TW', 'platformLabel': 'TW (Topway)', 'chip': 'ceres-b6', 'android': '10', 'build': 'V13.2.1',
+    'features': {
+      for (final k in ['radio', 'phone', 'carinfo', 'camera', 'keys', 'climate', 'sound', 'music', 'nav', 'apps', 'weather']) k: {'mode': 'mmi'},
+      'phonelink': {'mode': 'mmi', 'pkg': 'com.zjinnova.zlink'},
+    },
+  },
   'settingsGet': {'brightness': 0.55, 'dayNight': 0, 'touchSounds': true, 'screenOff': false, 'clock24': true, 'canWrite': true, 'metric': true, 'cameraAlerts': true, 'version': '2.0.0'},
   'radioGet': {
-    'am': false, 'freq': 104.2, 'name': 'Nile FM', 'genre': 'Pop', 'stereo': true, 'text': 'Now: Morning Show with Ahmed',
+    'am': false, 'freq': 100.6, 'name': 'Nogoum FM', 'genre': 'Pop', 'stereo': true, 'text': 'Now: Morning Show with Ahmed',
+    'logo': '../app/src/main/assets/radio_logos/100.6.png',
     'presets': [
-      {'freq': 104.2, 'name': 'Nile FM'}, {'freq': 95.0, 'name': 'Mega FM'}, {'freq': 92.7, 'name': 'Radio Hits'},
-      {'freq': 98.8, 'name': 'Nogoum'}, {'freq': 100.6, 'name': 'Shaabi FM'},
+      {'freq': 100.6, 'name': 'Nogoum FM', 'logo': '../app/src/main/assets/radio_logos/100.6.png'},
+      {'freq': 92.7, 'name': 'Mega FM', 'logo': '../app/src/main/assets/radio_logos/92.7.png'},
+      {'freq': 104.2, 'name': 'Nile FM', 'logo': '../app/src/main/assets/radio_logos/104.2.png'},
+      {'freq': 90.9, 'name': 'El Radio 9090', 'logo': '../app/src/main/assets/radio_logos/90.9.png'},
+      {'freq': 105.3, 'name': 'Nagham FM', 'logo': '../app/src/main/assets/radio_logos/105.3.png'},
+      {'freq': 93.7, 'name': 'On Sport FM', 'logo': '../app/src/main/assets/radio_logos/93.7.png'},
     ],
   },
   'appsGet': {'found': ['browser', 'files', 'music', 'video', 'camera', 'calculator', 'calendar', 'clock', 'gallery', 'maps', 'weather', 'settings', 'store', 'notes', 'recorder'], 'others': []},
@@ -99,6 +109,8 @@ Future<void> _render(WidgetTester tester, Widget app, String name) async {
   tester.view.physicalSize = const Size(1280, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+  await _homeArt(tester);
+  await _radioLogos(tester);
   await tester.pumpWidget(app);
   await tester.runAsync(() async {
     for (final e in find.byType(Image).evaluate()) {
@@ -112,9 +124,33 @@ Future<void> _render(WidgetTester tester, Widget app, String name) async {
   await tester.pumpWidget(const SizedBox());
 }
 
+/// Decodes the home pictures at the size Home asks for (1280-wide screen), as a running
+/// unit would have done by the time Home shows; the test clock cannot load files itself.
+Future<void> _homeArt(WidgetTester tester) => tester.runAsync(() async {
+      final w = (348 * 1280 / 1920).round();
+      for (final t in homeTiles) {
+        final done = Completer<void>();
+        homeArt(t, w).resolve(ImageConfiguration.empty).addListener(ImageStreamListener((_, _) => done.complete(), onError: (_, _) => done.complete()));
+        await done.future;
+      }
+    });
+
+/// The demo station logos, decoded at the sizes the Radio page asks for.
+Future<void> _radioLogos(WidgetTester tester) => tester.runAsync(() async {
+      for (final f in ['100.6', '87.8', '92.7', '104.2', '90.9', '105.3', '93.7']) {
+        for (final w in [256, 128]) {
+          final done = Completer<void>();
+          ResizeImage.resizeIfNeeded(w, null, FileImage(File('../app/src/main/assets/radio_logos/$f.png')))
+              .resolve(ImageConfiguration.empty)
+              .addListener(ImageStreamListener((_, _) => done.complete(), onError: (_, _) => done.complete()));
+          await done.future;
+        }
+      }
+    });
+
 void main() {
   setUpAll(() async {
-    await _fonts();
+    await loadFonts();
     Bridge.demo = _demo;
   });
   for (final page in MmiPage.values) {
@@ -155,4 +191,44 @@ void main() {
       tester,
       MmiApp(initialCall: {'state': 'active', 'name': 'Ahmed', 'number': '0100 123 4567', 'since': DateTime.now().millisecondsSinceEpoch - 151000}),
       'call'));
+  // A Nissan Sunny unit: its own car on Home, at start-up and in Car information.
+  group('Nissan Sunny', () {
+    late Map<String, Object?> saved;
+    setUp(() {
+      saved = Bridge.demo!;
+      Bridge.demo = {
+        ...saved,
+        'carGet': {'speed': 0, 'rpm': 760, 'voltage': 13.9, 'outside': 31, 'carName': 'Nissan Sunny', 'carArt': 'sunny'},
+        'settingsGet': {...saved['settingsGet']! as Map, 'carArt': 'sunny', 'carArtSetting': 'sunny', 'carName': 'Nissan Sunny'},
+        'unitGet': _wj,
+      };
+      carArt.value = 'sunny';
+      unit.value = _wj;
+    });
+    tearDown(() {
+      Bridge.demo = saved;
+      carArt.value = 'opel';
+      unit.value = const {};
+    });
+    testWidgets('render home', (tester) => _render(tester, const MmiApp(initialPage: 'home'), 'sunny_home'));
+    testWidgets('render car information', (tester) => _render(tester, const MmiApp(initialPage: 'carinfo'), 'sunny_carinfo'));
+    testWidgets('render car settings', (tester) => _render(tester, const MmiApp(initialPage: 'carset'), 'sunny_carset'));
+    testWidgets('render this unit', (tester) => _render(tester, const MmiApp(initialPage: 'unitinfo'), 'sunny_unitinfo'));
+  });
 }
+
+/// The Sunny's WJ (MediaTek) unit as MMI would find it: the unit's own apps for the
+/// radio, phone and car data, the camera handled by the unit, no climate.
+const _wj = <String, Object?>{
+  'platform': 'WJ', 'platformLabel': 'WJ · MediaTek', 'chip': 'mt8163', 'android': '9', 'build': 'WJ_2025.06.13.16_1224',
+  'features': {
+    'radio': {'mode': 'app', 'pkg': 'com.hcn.radio'},
+    'phone': {'mode': 'app', 'pkg': 'com.hcn.btphone'},
+    'carinfo': {'mode': 'app', 'pkg': 'com.hcn.carinfo'},
+    'camera': {'mode': 'system', 'pkg': 'com.auto.hcamera'},
+    'keys': {'mode': 'app', 'pkg': 'com.hcn.swc'},
+    'climate': {'mode': 'none'},
+    'phonelink': {'mode': 'app', 'pkg': 'com.zjinnova.zlink'},
+    'sound': {'mode': 'mmi'}, 'music': {'mode': 'mmi'}, 'nav': {'mode': 'mmi'}, 'apps': {'mode': 'mmi'}, 'weather': {'mode': 'mmi'},
+  },
+};

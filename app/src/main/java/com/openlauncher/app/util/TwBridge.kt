@@ -179,6 +179,15 @@ object TwBridge {
 
     /** Real tuner state from the car library (MMI Car Core): frequency and station name. */
     fun onRadioFromCore(am: Boolean, freq: Float, name: String?) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        // While the driver is dialling, the tuner still reports stations already passed:
+        // taking those over would throw the dial back.
+        if (!dialHold.accept(am, freq, name, now)) return
+        noteStrayStation(am, freq)
+        takeStation(am, freq, name)
+    }
+
+    private fun takeStation(am: Boolean, freq: Float, name: String?) {
         radioPrefs().edit().putBoolean("am", am).putFloat(if (am) "am_freq" else "fm_freq", freq).apply()
         publishRadio(am, freq, name)
     }
@@ -192,10 +201,35 @@ object TwBridge {
 
     /** Tunes [freq] (MHz on FM, kHz on AM) and makes radio the car's source. */
     fun radioTune(am: Boolean, freq: Float) {
-        UsbMusic.pause() // radio takes over the speakers
+        main.removeCallbacks(dialSend)
         val f = if (am) freq.coerceIn(531f, 1602f) else freq.coerceIn(87.5f, 108f)
+        aim(am, f)
+        sendTune(am, f)
+    }
+
+    // The dial: the screen follows every knob step at once; the car gets the newest
+    // frequency at most every DIAL_GAP_MS, and always the last one.
+    private const val DIAL_GAP_MS = 120L
+    private val dialHold = DialHold()
+    private val spin = SpinGauge()
+    private var tuneSentAt = 0L
+    private val dialSend = Runnable { radioLast().let { (am, f) -> sendTune(am, f) } }
+    private val dialSettle = Runnable {
+        dialHold.missed(android.os.SystemClock.elapsedRealtime())?.let { takeStation(it.am, it.freq, it.name) }
+    }
+
+    /** Shows and remembers [f] as the station wanted, before the tuner confirms it. */
+    private fun aim(am: Boolean, f: Float) {
+        dialHold.want(am, f, android.os.SystemClock.elapsedRealtime())
+        main.removeCallbacks(dialSettle)
+        main.postDelayed(dialSettle, DialHold.HOLD_MS + 20)
         radioPrefs().edit().putBoolean("am", am).putFloat(if (am) "am_freq" else "fm_freq", f).apply()
         publishRadio(am, f)
+    }
+
+    private fun sendTune(am: Boolean, f: Float) {
+        tuneSentAt = android.os.SystemClock.elapsedRealtime()
+        UsbMusic.pause() // radio takes over the speakers
         // Direct to the MCU when MMI Car Core is allowed: no vendor radio app pops up.
         if (CarCore.active.value && CarCore.radioSource() && CarCore.radioTune(am, f)) return
         send(
@@ -205,14 +239,37 @@ object TwBridge {
         )
     }
 
-    /** One channel step (steering knob, − / + buttons): 0.1 MHz on FM, 9 kHz on AM. */
-    fun radioStep(up: Boolean) = radioLast().let { (am, f) -> radioTune(am, f + (if (am) 9f else 0.1f) * (if (up) 1 else -1)) }
+    /**
+     * One knob step: 0.1 MHz on FM, 9 kHz on AM, more per step in a fast spin, and round
+     * from one end of the band to the other.
+     */
+    fun radioStep(up: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val (am, last) = radioLast()
+        aim(am, RadioBand.step(am, last, spin.steps(up, now)))
+        main.removeCallbacks(dialSend)
+        val wait = tuneSentAt + DIAL_GAP_MS - now
+        if (wait <= 0) dialSend.run() else main.postDelayed(dialSend, wait)
+    }
+
+    // For mmi-twlog.txt: the station changed right after a knob turn and MMI did not ask
+    // for it, so some other app on the unit is answering the knob.
+    private var strayLogged = 0
+    private fun noteStrayStation(am: Boolean, freq: Float) {
+        val (wasAm, was) = radioLast()
+        if (wasAm == am && kotlin.math.abs(was - freq) < 0.05f) return
+        if (CarCore.knobEcho() && strayLogged++ < 20) {
+            log("KNOB station moved $was -> $freq, not by MMI (vendor radio enabled: ${CarCore.vendorRadioPresent})")
+        }
+    }
 
     fun radioResume() = radioLast().let { (am, f) -> radioTune(am, f) }
     fun radioBand(am: Boolean) = radioTune(am, radioPrefs().getFloat(if (am) "am_freq" else "fm_freq", if (am) 1170f else 98.5f))
 
     /** Seek: the car finds the next station itself (the new frequency shows on the car's display). */
     fun radioSeek(up: Boolean) {
+        main.removeCallbacks(dialSend)
+        dialHold.clear()
         if (!(CarCore.active.value && CarCore.radioSeek(up))) {
             send(Intent("com.unisound.unicar.broadcast.action").putExtra("type", if (up) "next" else "prev"))
         }
@@ -239,7 +296,28 @@ object TwBridge {
 
     /** Asks the vendor Bluetooth app to answer, end or place a call. */
     fun answer() = send(Intent("action.intent.AIOS_ACCEPT"))
-    fun hangUp() = send(Intent("action.intent.AIOS_REJECT"))
+    fun hangUp() {
+        send(Intent("action.intent.AIOS_REJECT"))
+        // The driver ended it: if the module never confirms, leave the call screen anyway.
+        // (A call that really goes on brings it back with its next message.)
+        val c = _call.value
+        main.postDelayed({ if (_call.value === c) endCall("hung up, no confirmation") }, 5000)
+    }
+
+    private val noAnswer = Runnable { if (_call.value.state == CallState.INCOMING || _call.value.state == CallState.OUTGOING) endCall("ringing over 90 s") }
+
+    private fun endCall(why: String) {
+        if (_call.value.state == CallState.NONE) return
+        record("call screen closed: $why")
+        _call.value = Call(CallState.NONE, null, null, 0L)
+    }
+
+    /** After every call message: a call still ringing after 90 s has ended without saying so. */
+    private fun watchCall() {
+        main.removeCallbacks(noAnswer)
+        val st = _call.value.state
+        if (st == CallState.INCOMING || st == CallState.OUTGOING) main.postDelayed(noAnswer, 90_000)
+    }
     fun dial(number: String) = send(Intent("action.intent.AIOS_DIAL").putExtra("number", number))
 
     private fun send(intent: Intent) {
@@ -300,14 +378,20 @@ object TwBridge {
                 send(Intent("com.unisound.intent.action.GET_PAIR_INFO"))
                 send(Intent("com.unisound.intent.action.GET_BATTARY_INFO"))
             }
-            "com.android.bt.disconnected" -> { _phoneConnected.value = false; _btTrack.value = null; _phone.value = Phone() }
+            "com.android.bt.disconnected" -> { _phoneConnected.value = false; _btTrack.value = null; _phone.value = Phone(); endCall("phone disconnected") }
             "com.unisound.intent.action.SEND_PAIR_INFO" -> text(extras, "pairName")?.let { n -> _phone.value = _phone.value.copy(name = n) }
             "com.tw.bt_phone_info" -> _phone.value = _phone.value.copy(
                 battery = extras?.getInt("power", -1)?.takeIf { it >= 0 } ?: _phone.value.battery,
                 signal = extras?.getInt("singal", -1)?.takeIf { it >= 0 } ?: _phone.value.signal,
             )
-            MUTE, UNMUTE -> extras?.let { if (it.containsKey("reverse")) onReverse(it.getInt("reverse", 0) != 0) }
+            MUTE, UNMUTE -> extras?.let {
+                if (it.containsKey("reverse")) onReverse(it.getInt("reverse", 0) != 0)
+                // The car service's own "call running" flag: 0 means no call. Trust it once
+                // the call has had a few seconds to start (its first message can lag).
+                if (it.containsKey("call") && it.getInt("call", 0) == 0 && now - _call.value.since > 4000) endCall("car service says no call")
+            }
         }
+        watchCall()
     }
 
     /** Adds a line to mmi-twlog.txt (used by the car-library probe too). */

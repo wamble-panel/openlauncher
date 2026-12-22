@@ -10,11 +10,17 @@ import com.openlauncher.app.util.CrashLog
 class CarApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // The built-in AirPlay receiver runs in its own process (":airplay"): none of
+        // MMI's start-up work belongs there.
+        if (processName().endsWith(":airplay")) return
         CrashLog.install(this)
         // Needed for the very first frame (car picture, background) or to catch
         // car messages from the start.
         RoadMemory.init(this)
         com.openlauncher.app.util.TwBridge.init(this)
+        com.openlauncher.app.util.CarProfile.init(this)
+        // Which unit this is and what it can do: in the background, from the last check.
+        com.openlauncher.app.util.UnitProfile.start(this)
         com.openlauncher.app.util.UiSound.init(this)
         // The rest (text-to-speech, routing data, equalizer, Bluetooth profiles,
         // updates) waits until the home screen is on screen: the main thread is
@@ -34,6 +40,8 @@ class CarApp : Application() {
             com.openlauncher.app.util.UsbMusic.init(this)
             com.openlauncher.app.util.VendorCommand.start(this)
             com.openlauncher.app.util.PhoneLink.startEngine(this)
+            // MMI AirPlay (iPhone screen and music over Wi-Fi), when installed.
+            com.openlauncher.app.util.AirPlayLink.start(this)
             // New MMI: start its screens in the background so they open instantly.
             runCatching { FlutterEngines.warm(this) }
             // Only restarts MMI for an update while the car stands still.
@@ -43,6 +51,10 @@ class CarApp : Application() {
             false
         }
     }
+
+    private fun processName(): String =
+        if (android.os.Build.VERSION.SDK_INT >= 28) Application.getProcessName()
+        else runCatching { java.io.File("/proc/self/cmdline").readText().trimEnd('\u0000') }.getOrDefault("")
 
     /** Whether a vendor app is still installed and switched on (MMI takes over its job when not). */
     fun vendorEnabled(pkg: String): Boolean =

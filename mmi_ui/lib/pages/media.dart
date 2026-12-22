@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
-import 'package:flutter/widgets.dart';
+import 'dart:ui' as ui;
+import 'package:flutter/widgets.dart' hide Text;
+import '../i18n.dart';
 import '../bridge.dart';
 import '../live.dart';
 import '../theme/mib.dart';
@@ -29,19 +31,40 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
 
   Object? _artId;
   // The position moves on locally between updates from the car side.
+  // Only the time and the bar follow it (not the whole page): a one-second clock.
+  // _now counts the milliseconds played since the car side last reported the position.
+  final _now = ValueNotifier<int>(0);
   late final Timer _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-    if (live?['playing'] == true && _drag == null) setState(() => _sinceUpdate += 1000);
+    if (live?['playing'] == true && _drag == null) _now.value += 1000;
   });
-  int _sinceUpdate = 0;
   Object? _lastPos;
 
   @override
   void dispose() {
     _tick.cancel();
+    _now.dispose();
     super.dispose();
   }
   Uint8List? _art;
+  ui.Image? _glow;
   double? _drag;
+
+  /// The cover shrunk to 40 px and blurred once (a few hundred pixels of work), shown
+  /// stretched behind the page: the soft colour glow of Audi / Apple Music without
+  /// any live blur, so nothing extra is drawn per frame.
+  static Future<ui.Image?> _bakeGlow(Uint8List bytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 40, targetHeight: 40);
+      final tiny = (await codec.getNextFrame()).image;
+      final rec = ui.PictureRecorder();
+      Canvas(rec).drawImage(tiny, Offset.zero, Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: 4, sigmaY: 4, tileMode: TileMode.clamp));
+      final out = await rec.endRecording().toImage(40, 40);
+      tiny.dispose();
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   Future<void> refresh() async {
@@ -50,10 +73,17 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
     if (id != null && id != _artId) {
       _artId = id;
       final bytes = await Bridge.call<Uint8List>('mediaArt');
-      if (mounted) setState(() => _art = bytes);
+      final glow = bytes == null ? null : await _bakeGlow(bytes);
+      if (mounted) {
+        setState(() {
+          _art = bytes;
+          _glow = glow;
+        });
+      }
     } else if (id == null && _art != null && live != null) {
       setState(() {
         _art = null;
+        _glow = null;
         _artId = null;
       });
     }
@@ -78,12 +108,15 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
     final dur = ((live?['dur'] ?? 0) as num).toInt();
     if (live?['pos'] != _lastPos) {
       _lastPos = live?['pos'];
-      _sinceUpdate = 0;
+      _now.value = 0;
     }
-    final raw = ((live?['pos'] ?? 0) as num).toInt() + (_tick.isActive ? _sinceUpdate : 0);
-    final pos = dur > 0 ? raw.clamp(0, dur) : raw;
+    final base = ((live?['pos'] ?? 0) as num).toInt();
+    // Where the song is now: the last reported place plus the time since, while playing.
+    int posNow() {
+      final raw = base + (_tick.isActive ? _now.value : 0);
+      return dur > 0 ? raw.clamp(0, dur) : raw;
+    }
     final source = (live?['source'] as String?) ?? 'Media';
-    final v = _drag ?? (dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       // Header.
       Container(
@@ -134,7 +167,17 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
         )
       else
         Expanded(
-          child: Padding(
+          child: Stack(children: [
+            // Album glow: cross-fades when the song changes.
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 700),
+                  child: _glow == null ? const SizedBox.expand() : _Glow(key: ValueKey(_artId), image: _glow!),
+                ),
+              ),
+            ),
+            Padding(
             padding: const EdgeInsets.only(left: 18, top: 26),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               SizedBox(
@@ -170,11 +213,17 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
               const SizedBox(height: 18),
               Row(children: [
                 const Spacer(flex: 63),
-                Text(dur > 0 ? '${_t(pos)}   |   -${_t(dur - pos)}' : (playing ? 'Playing' : 'Paused'), style: Mib.text(24)),
+                ValueListenableBuilder<int>(
+                  valueListenable: _now,
+                  builder: (context, _, _) {
+                    final pos = posNow();
+                    return Text(dur > 0 ? '${_t(pos)}   |   -${_t(dur - pos)}' : (playing ? 'Playing' : 'Paused'), style: Mib.text(24));
+                  },
+                ),
                 const Spacer(flex: 30),
               ]),
               const SizedBox(height: 6),
-              LayoutBuilder(builder: (context, c) {
+              Directionality(textDirection: TextDirection.ltr, child: LayoutBuilder(builder: (context, c) {
                 double at(Offset p) => (p.dx / c.maxWidth).clamp(0.0, 1.0);
                 return GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -185,19 +234,28 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
                           setState(() => _drag = null);
                         }
                       : null,
-                  child: RepaintBoundary(child: SizedBox(height: 40, child: CustomPaint(painter: _Position(v)))),
+                  child: RepaintBoundary(
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: _now,
+                      builder: (context, _, _) {
+                        final v = _drag ?? (dur > 0 ? (posNow() / dur).clamp(0.0, 1.0) : 0.0);
+                        return SizedBox(height: 40, child: CustomPaint(painter: _Position(v)));
+                      },
+                    ),
+                  ),
                 );
-              }),
+              })),
               const SizedBox(height: 28),
               Row(children: [
                 const Spacer(flex: 27),
                 Container(
                   decoration: BoxDecoration(border: Border.all(color: const Color(0xAAFFFFFF))),
-                  child: Row(children: [
+                  // Playback controls keep previous | play | next in every language.
+                  child: Directionality(textDirection: TextDirection.ltr, child: Row(children: [
                     _Ctl(Transport.prev, () => _cmd('prev')),
                     _Ctl(playing ? Transport.pause : Transport.play, () => _cmd('toggle'), divider: true),
                     _Ctl(Transport.next, () => _cmd('next'), divider: true),
-                  ]),
+                  ])),
                 ),
                 const Spacer(flex: 20),
                 Pressable(
@@ -214,9 +272,29 @@ class _NowPlayingPageState extends State<NowPlayingPage> with Live<NowPlayingPag
               ]),
             ]),
           ),
+          ]),
         ),
     ]);
   }
+}
+
+/// The baked glow, stretched smooth (bilinear) at reduced strength, darkened towards
+/// the text on the left and the bottom so white text stays easy to read.
+class _Glow extends StatelessWidget {
+  const _Glow({super.key, required this.image});
+  final ui.Image image;
+  @override
+  Widget build(BuildContext context) => Stack(fit: StackFit.expand, children: [
+        RawImage(image: image, fit: BoxFit.cover, filterQuality: FilterQuality.medium, opacity: const AlwaysStoppedAnimation(0.6)),
+        const DecoratedBox(
+          decoration: BoxDecoration(gradient: LinearGradient(colors: [Color(0xE6000000), Color(0x99000000), Color(0x40000000)], stops: [0, 0.45, 1])),
+        ),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0xCC000000)], stops: [0.4, 1]),
+          ),
+        ),
+      ]);
 }
 
 class _HeadBox extends StatelessWidget {

@@ -41,20 +41,46 @@ object DevUpload {
         scope.launch {
             try {
                 if (!configured) { say("Not set up yet: GitHub sign-in for MMI still needs its Client ID."); return@launch }
+                if (!awaitInternet()) { say("Still no internet — connect Wi-Fi and tap again."); return@launch }
                 if (!signedIn(context)) {
-                    val code = requestCode() ?: run { say("No internet — connect Wi-Fi and tap again."); return@launch }
-                    say("On your phone open ${code.url} and enter  ${code.userCode}  — then wait.")
-                    if (!awaitApproval(context, code)) { say("Not approved — tap Send to developer to try again."); return@launch }
+                    val code = requestCode() ?: run { say("GitHub isn't answering — tap again in a minute."); return@launch }
+                    say("Only this once: on your phone open github.com/login/device and type  ${code.userCode}")
+                    if (!awaitApproval(context, code)) { say("Not approved — tap to try again."); return@launch }
                 }
                 say("Packing the car apps…")
-                prepare()
+                // A failed export is reported, never sent half-done.
+                val packed = runCatching { prepare() }
+                if (packed.isFailure) { say("Packing failed: ${packed.exceptionOrNull()?.message}"); return@launch }
                 runCatching { TwBridge.flushLogNow() }
                 val files = reportFiles(context)
-                say(send(context, files) { say(it) }.fold({ n -> "Sent $n files. Tell Claude \"sent\"." }, { e -> "Sending failed: ${e.message}" }))
+                val sent = send(context, files) { say(it) }
+                // Everything is safely up: give the unit its storage back.
+                if (sent.isSuccess) files.filter { it.name.startsWith("mmi-car-apps") }.forEach { it.delete() }
+                say(sent.fold({ n -> "All moved over ($n files). Tell Claude \"sent\"." }, { e -> "Stopped: ${e.message}" }))
             } finally {
                 running = false
             }
         }
+    }
+
+    /** Waits up to ten minutes for a working connection, so Wi-Fi may come after the tap. */
+    private suspend fun awaitInternet(): Boolean {
+        repeat(120) {
+            val ok = runCatching {
+                val c = URL("https://api.github.com/zen").openConnection() as HttpURLConnection
+                try {
+                    c.connectTimeout = 8_000
+                    c.readTimeout = 8_000
+                    c.responseCode > 0
+                } finally {
+                    c.disconnect()
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+            say("Waiting for Wi-Fi…")
+            delay(5000)
+        }
+        return false
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences("mmi_dev_upload", Context.MODE_PRIVATE)
@@ -65,14 +91,20 @@ object DevUpload {
 
     private fun form(url: String, fields: Map<String, String>): JSONObject {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.requestMethod = "POST"
-        c.doOutput = true
-        c.setRequestProperty("Accept", "application/json")
-        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-        c.outputStream.use { o ->
-            o.write(fields.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }.toByteArray())
+        try {
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.connectTimeout = 20_000
+            c.readTimeout = 30_000
+            c.setRequestProperty("Accept", "application/json")
+            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            c.outputStream.use { o ->
+                o.write(fields.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }.toByteArray())
+            }
+            return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            c.disconnect()
         }
-        return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
     }
 
     /** Step 1: the code to type at github.com/login/device. */
@@ -108,6 +140,7 @@ object DevUpload {
 
     private fun api(context: Context, method: String, url: String, body: ByteArray? = null, type: String = "application/json"): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
+        try {
         c.requestMethod = method
         c.setRequestProperty("Authorization", "Bearer " + prefs(context).getString("token", ""))
         c.setRequestProperty("Accept", "application/vnd.github+json")
@@ -122,6 +155,9 @@ object DevUpload {
         val code = c.responseCode
         val text = runCatching { (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
         return code to text
+        } finally {
+            c.disconnect()
+        }
     }
 
     /**
@@ -129,8 +165,9 @@ object DevUpload {
      * piece with the file base64-encoded on the fly, so a 20 MB zip never sits in
      * memory (the unit gives MMI only 128 MB).
      */
-    private fun putFile(context: Context, url: String, file: File): Int {
+    private fun putFile(context: Context, url: String, file: File, replaces: String?): Int {
         val c = URL(url).openConnection() as HttpURLConnection
+        try {
         c.requestMethod = "PUT"
         c.doOutput = true
         c.connectTimeout = 20_000
@@ -138,7 +175,9 @@ object DevUpload {
         c.setRequestProperty("Authorization", "Bearer " + prefs(context).getString("token", ""))
         c.setRequestProperty("Accept", "application/vnd.github+json")
         c.setRequestProperty("Content-Type", "application/json")
-        val head = "{\"message\":\"MMI unit data: ${file.name}\",\"content\":\"".toByteArray()
+        // GitHub replaces a file only when told which version ([replaces]) it is.
+        val old = replaces?.let { "\"sha\":\"$it\"," }.orEmpty()
+        val head = "{\"message\":\"MMI unit data: ${file.name}\",$old\"content\":\"".toByteArray()
         val tail = "\"}".toByteArray()
         // Exact length: base64 of n bytes is 4 * ceil(n / 3) characters.
         c.setFixedLengthStreamingMode(head.size + 4L * ((file.length() + 2) / 3) + tail.size)
@@ -150,6 +189,9 @@ object DevUpload {
             out.write(tail)
         }
         return c.responseCode
+        } finally {
+            c.disconnect()
+        }
     }
 
     /** MMI's report files (package list, car-message log, car-app zips) gathered in one folder. */
@@ -164,35 +206,41 @@ object DevUpload {
     suspend fun send(context: Context, files: List<File>, onProgress: (String) -> Unit): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val (code, _) = api(context, "GET", "https://api.github.com/repos/$REPO")
-            if (code == 401) { signOut(context); error("GitHub sign-in needed — tap Send to developer again") }
+            if (code == 401) { signOut(context); error("GitHub sign-in ended — tap again") }
             if (code == 404) error("Private repo $REPO not found — create it on GitHub first")
             if (code != 200) error("GitHub answered $code")
             val folder = prefs(context).getString("send_folder", null)
                 ?: java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm", java.util.Locale.US).format(java.util.Date())
                     .also { prefs(context).edit().putString("send_folder", it).apply() }
-            // What already made it into this folder on an earlier, interrupted try.
-            val (listCode, listing) = api(context, "GET", "https://api.github.com/repos/$REPO/contents/$folder")
-            val present = HashMap<String, Long>()
-            if (listCode == 200) runCatching {
+            // What already made it into this folder on an earlier, interrupted try: name to size and version.
+            fun present(): Map<String, Pair<Long, String>> {
+                val (listCode, listing) = api(context, "GET", "https://api.github.com/repos/$REPO/contents/$folder")
+                if (listCode != 200) return emptyMap()
                 val arr = org.json.JSONArray(listing)
-                for (i in 0 until arr.length()) arr.getJSONObject(i).let { present[it.getString("name")] = it.optLong("size") }
+                return (0 until arr.length()).map { arr.getJSONObject(it) }.associate { it.getString("name") to (it.optLong("size") to it.getString("sha")) }
             }
+            var there = present()
             val todo = files.filter { it.isFile }
             var done = 0
             todo.forEachIndexed { i, f ->
-                if (present[f.name] == f.length()) { done++; return@forEachIndexed }
-                withContext(Dispatchers.Main) { onProgress("Sending ${i + 1} / ${todo.size}: ${f.name}") }
                 val url = "https://api.github.com/repos/$REPO/contents/$folder/${URLEncoder.encode(f.name, "UTF-8")}"
-                var up = runCatching { putFile(context, url, f) }.getOrDefault(-1)
-                if (up !in 200..299) {
-                    // One failed request isn't a lost sign-in: check, then try once more.
-                    if (api(context, "GET", "https://api.github.com/user").first == 401) {
+                var up = 0
+                // A car's Wi-Fi comes and goes: each file gets several tries before giving up.
+                for (attempt in 1..5) {
+                    if (there[f.name]?.first == f.length()) { up = 200; break }
+                    onProgress("Moving ${i + 1} of ${todo.size}…" + if (attempt > 1) " (try $attempt)" else "")
+                    up = runCatching { putFile(context, url, f, there[f.name]?.second) }.getOrDefault(-1)
+                    if (up in 200..299) break
+                    delay(5000L * attempt)
+                    // One failed request isn't a lost sign-in: ask before dropping it.
+                    if (runCatching { api(context, "GET", "https://api.github.com/user").first }.getOrDefault(-1) == 401) {
                         signOut(context)
-                        error("GitHub sign-in needed — tap Send to developer again; it continues where it stopped")
+                        error("GitHub sign-in ended — tap again; it continues where it stopped")
                     }
-                    up = runCatching { putFile(context, url, f) }.getOrDefault(-1)
+                    // The upload may have arrived although its answer was lost.
+                    runCatching { there = present() }
                 }
-                if (up in 200..299) done++ else error("Couldn't send ${f.name} (GitHub $up) — tap again to continue")
+                if (up in 200..299) done++ else error("connection lost at ${f.name} (GitHub $up) — tap again to continue")
             }
             // Everything is up: the next send starts a new folder.
             prefs(context).edit().remove("send_folder").apply()

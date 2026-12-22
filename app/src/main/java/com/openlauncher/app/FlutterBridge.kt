@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
+import kotlinx.coroutines.launch
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -63,7 +64,10 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
             "phonelinkAuto" to com.openlauncher.app.util.PhoneLink.autoOpen(ctx),
             "gles" to prefs.getBoolean("gles", false),
             "version" to runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull(),
-        )
+            // Car buttons the driver gave a job to: {"code": "action"} as JSON text.
+            "keymap" to (prefs.getString("keymap", null) ?: "{}"),
+            "lang" to (prefs.getString("lang", null) ?: "en"),
+        ) + carIdentity()
     }
 
     fun setSetting(key: String, value: Any?) {
@@ -90,6 +94,10 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
             "keepMusicReverse" -> TwBridge.setKeepMusicInReverse(on)
             "phonelinkAuto" -> com.openlauncher.app.util.PhoneLink.setAutoOpen(ctx, on)
             "gles" -> prefs.edit().putBoolean("gles", on).apply() // used from the next start
+            "carDecoder" -> runCatching { com.openlauncher.app.util.CarProfile.setDecoder(com.openlauncher.app.util.CarProfile.Decoder.valueOf(value as String)) }
+            "keymap" -> prefs.edit().putString("keymap", value as? String ?: "{}").apply()
+            "carArt" -> com.openlauncher.app.util.CarProfile.setArt(value as? String ?: "auto")
+            "lang" -> prefs.edit().putString("lang", if (value == "ar") "ar" else "en").apply()
         }
     }
 
@@ -110,6 +118,8 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
             "keyboard" -> Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
             "date" -> Intent(Settings.ACTION_DATE_SETTINGS)
             "settings" -> Intent(Settings.ACTION_SETTINGS)
+            // The vendor's own settings (its Factory tab asks for the vendor password as usual).
+            "vendorSettings" -> ctx.packageManager.getLaunchIntentForPackage("com.dofun.carsetting") ?: Intent(Settings.ACTION_SETTINGS)
             "write_settings" -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}"))
             else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
         }
@@ -128,6 +138,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
         val tuner = com.openlauncher.app.util.CarCore.radio.value
         val name = state?.stationName?.takeUnless { it.endsWith("…") }
             ?: TwBridge.radioPresets().indexOfFirst { kotlin.math.abs(it - freq) < 0.05f }.takeIf { it >= 0 }?.let { presetName(it) }
+            ?: RadioLogos.stationName(freq)
         return mapOf(
             "am" to am,
             "freq" to freq.toDouble(),
@@ -140,7 +151,8 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
             "live" to com.openlauncher.app.util.CarCore.active.value,
             "logo" to RadioLogos.file(ctx, name, freq)?.absolutePath,
             "presets" to TwBridge.radioPresets().take(6).mapIndexed { i, f ->
-                mapOf("freq" to f.toDouble(), "name" to presetName(i))
+                val n = presetName(i) ?: RadioLogos.stationName(f)
+                mapOf("freq" to f.toDouble(), "name" to n, "logo" to (if (f > 0f) RadioLogos.file(ctx, n, f)?.absolutePath else null))
             },
         )
     }
@@ -498,6 +510,31 @@ internal fun carInfo(): Map<String, Any?> {
         "tyresText" to info.tyres.takeIf { t -> car.tyresKpa == null && t.any { it != null } }
             ?.map { v -> v?.let { "%.1f".format(Locale.US, it) + " " + (info.tyreUnit ?: "") } ?: "--" },
         "doors" to com.openlauncher.app.util.CarCore.doorsText(car.doors)?.lowercase(),
+        // Doors are only known on cars whose CAN box MMI can read (CarProfile).
+        "doorsKnown" to com.openlauncher.app.util.CarProfile.raiseDoors,
+    ) + carIdentity()
+}
+
+/**
+ * The car this unit is set up for, and its picture: your own photo if there is one in
+ * the MMI folder (car.png / car.jpg / car.webp), else the built-in picture for the car
+ * (Opel or Nissan Sunny; CarProfile.art), or none.
+ */
+internal fun carIdentity(): Map<String, Any?> {
+    val profile = com.openlauncher.app.util.CarProfile
+    profile.refresh()
+    val c = profile.car
+    val dir = java.io.File(android.os.Environment.getExternalStorageDirectory(), "MMI")
+    val own = listOf("car.png", "car.jpg", "car.webp").map { java.io.File(dir, it) }.firstOrNull { it.isFile && it.length() > 0 }
+    return mapOf(
+        "carName" to c.name,
+        "carBox" to c.canBox,
+        "carKnown" to c.known,
+        "carPicture" to own?.absolutePath,
+        "carArt" to profile.art(),
+        "carArtSetting" to profile.artSetting(),
+        "carDefaultPicture" to (profile.art() != "none"),
+        "carDecoder" to profile.decoderSetting().name,
     )
 }
 
@@ -697,4 +734,92 @@ internal object UsbLibrary {
         com.openlauncher.app.util.TwBridge.btPause()
         music.play(queue, queue.indexOfFirst { it.id == id }.coerceAtLeast(0))
     }
+}
+
+/**
+ * Software update for the new screens: the same updater as before (builds download in
+ * the background; one tap installs), with its progress kept here for the page to show.
+ */
+internal object UpdateFlow {
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+    private val updater = com.openlauncher.app.util.AppUpdater
+    @Volatile private var latest: Long? = null
+    @Volatile private var checked = false
+    @Volatile private var status: String? = null
+    @Volatile private var progress: Int? = null
+    @Volatile private var busy = false
+
+    fun state(context: Context): Map<String, Any?> {
+        if (!checked) check()
+        val installed = updater.installedVersion(context)
+        val stat = runCatching { android.os.StatFs(android.os.Environment.getDataDirectory().path) }.getOrNull()
+        val name = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+        return mapOf(
+            "installed" to installed,
+            "versionName" to name,
+            "latest" to latest,
+            "checked" to checked,
+            "ready" to updater.ready.value,
+            "failure" to updater.failure.value,
+            "status" to status,
+            "progress" to progress,
+            "busy" to busy,
+            "freeGb" to stat?.let { it.availableBytes / 1e9 },
+            "totalGb" to stat?.let { it.totalBytes / 1e9 },
+        )
+    }
+
+    fun check() {
+        checked = true
+        scope.launch { latest = updater.latestVersion() }
+    }
+
+    /** Download if needed, then install. */
+    fun run(context: Context) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                if (updater.ready.value == null) {
+                    status = "Checking…"
+                    progress = null
+                    val got = updater.prefetch(context) { p -> progress = p; status = "Downloading $p %" }
+                    latest = updater.latestVersion()
+                    progress = null
+                    if (got == null) {
+                        status = if (latest == null) "No internet. Connect Wi-Fi and try again." else "MMI is up to date."
+                        return@launch
+                    }
+                }
+                status = if (updater.installReady(context)) "Installing…" else "Allow MMI to install apps, then tap again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+}
+
+/**
+ * The developer page's PIN: one fixed PIN for every unit (no setup). Only a salted,
+ * slow PBKDF2 hash of it is in the code (the repository is public), so the PIN itself
+ * is never written here. It keeps drivers out of the developer page; it is not meant
+ * to stop someone determined.
+ */
+internal object DevPin {
+    private const val SALT = "mmi-dev-ebd6d158a82b0e63"
+    private const val HASH = "b2414edd1aea83ebb9c07f63c0b0f916a49e5b8fe19ad0a397af170d614782e5"
+
+    private fun hash(pin: String): String {
+        val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), SALT.toByteArray(), 60000, 256)
+        val key = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1").generateSecret(spec).encoded
+        return key.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Always set: the same PIN on every unit. */
+    fun isSet(c: Context) = true
+
+    fun set(c: Context, pin: String) = false
+
+    fun check(c: Context, pin: String): Boolean =
+        pin.length in 4..12 && pin.all(Char::isDigit) && runCatching { hash(pin) == HASH }.getOrDefault(false)
 }

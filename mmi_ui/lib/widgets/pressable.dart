@@ -16,6 +16,7 @@ class Pressable extends StatefulWidget {
     this.focusable = true,
     this.onLongPress,
     this.autofocus = false,
+    this.focusNode,
   });
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
@@ -24,6 +25,7 @@ class Pressable extends StatefulWidget {
   final double radius;
   final bool focusable;
   final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   State<Pressable> createState() => _PressableState();
@@ -101,6 +103,7 @@ class _PressableState extends State<Pressable>
       },
       child: Focus(
         autofocus: widget.autofocus,
+        focusNode: widget.focusNode,
         onFocusChange: (f) => setState(() => _focused = f),
         onKeyEvent: (node, e) {
           if (e is KeyDownEvent &&
