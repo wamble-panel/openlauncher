@@ -513,7 +513,7 @@ internal fun carInfo(): Map<String, Any?> {
             ?.map { v -> v?.let { "%.1f".format(Locale.US, it) + " " + (info.tyreUnit ?: "") } ?: "--" },
         "doors" to com.openlauncher.app.util.CarCore.doorsText(car.doors)?.lowercase(),
         // Doors are only known on cars whose CAN box MMI can read (CarProfile).
-        "doorsKnown" to com.openlauncher.app.util.CarProfile.raiseDoors,
+        "doorsKnown" to car.doorsHeard,
     ) + carIdentity()
 }
 

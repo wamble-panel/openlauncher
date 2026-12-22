@@ -25,6 +25,8 @@ object CarCore {
         val tyresKpa: List<Int>? = null,
         /** Bits: 1 FL, 2 FR, 4 RL, 8 RR, 16 trunk, 32 hood. */
         val doors: Int = 0,
+        /** A door message has arrived: only then does "all closed" mean anything. */
+        val doorsHeard: Boolean = false,
         /** Nearest obstacle in cm, rear and front (null = none). */
         val rearCm: Int? = null,
         val frontCm: Int? = null,
@@ -220,20 +222,9 @@ object CarCore {
                 if (v and 0x20 != 0) doors = doors or 8
                 if (v and 0x08 != 0) doors = doors or 16
                 if (v and 0x04 != 0) doors = doors or 32
-                update { it.copy(doors = CarProfile.mapDoors(doors)) }
+                update { it.copy(doors = CarProfile.mapDoors(doors), doorsHeard = true) }
             }
-            // Doors on this box (Astra J, Raise): frame 0x14 (also 0x38 on other GM boxes),
-            // b0 bit7 FL, bit6 FR, bit5 RL, bit4 RR, bit3 trunk, as the vendor service reads it.
-            0x14, 0x38 -> if (b.isNotEmpty()) {
-                val v = u(b, 0)
-                var doors = 0
-                if (v and 0x80 != 0) doors = doors or 1
-                if (v and 0x40 != 0) doors = doors or 2
-                if (v and 0x20 != 0) doors = doors or 4
-                if (v and 0x10 != 0) doors = doors or 8
-                if (v and 0x08 != 0) doors = doors or 16
-                update { it.copy(doors = CarProfile.mapDoors(doors)) }
-            }
+            0x14, 0x38 -> GmDoors.decode(id, b)?.let { d -> update { it.copy(doors = CarProfile.mapDoors(d), doorsHeard = true) } }
             0x68 -> if (b.size >= 3) update {
                 it.copy(speedKmh = u(b, 0).takeIf { s -> s != 255 }, rangeKm = be16(b, 1).takeIf { r -> r != 0xFFFF } ?: it.rangeKm)
             }.also { CarWarnings.reading(WarningRules.Kind.RANGE, _data.value.rangeKm?.toFloat()) }

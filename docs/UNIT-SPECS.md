@@ -40,7 +40,8 @@ twdataconfig, twupdate, private, media_data, metadata, frp, UDISK, vbmeta, vbmet
 - **CAN box:** Raise, **Opel Astra J 2011–2017** (`Raise-Opel-11-17 Opel Astra J-Public`)
 - **Dash:** CD300
 - **Car data path:** TWUtil (`android.tw.john.TWUtil`) + `com.tw.carinfoservice` AIDL (open to apps)
-  - Doors on CAN frame **0x14** (b0: bit7 FL, bit6 FR, bit5 RL, bit4 RR, bit3 trunk)
+  - CAN frame **0x14** (2 bytes) is the **engine speed** on this car, the same value as 0x32 b0-b1. Not doors
+  - Doors: message not identified yet (no 0x24 or 0x38 in the logs so far)
   - Speed/rpm/lights/handbrake/steering via CarInfoService; odometer/range/fuel/TPMS per CarServiceTheme
 - **Amp:** MCU message 257 — balance idx 43 / fader idx 42 (Rohm) or 7/6 (others), 0..18, 9=centre
 - **Radio:** TWUtil 1025/1026/1028/1029; `com.tw.radio` replaceable

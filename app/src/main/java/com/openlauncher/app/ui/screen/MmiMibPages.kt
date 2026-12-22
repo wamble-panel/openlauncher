@@ -253,9 +253,11 @@ internal fun MibCarInfo() {
                 Text(p, color = Color(0xFFDADADA), fontFamily = MmiFont, fontSize = 24.sp)
                 Text("   |   ", color = Color(0x88FFFFFF), fontFamily = MmiFont, fontSize = 24.sp)
             }
-            MmiLineIcon(MmiLine.CAR, Color(0xFFDADADA), Modifier.size(34.dp))
-            Spacer(Modifier.width(14.dp))
-            Text("Doors: " + (CarCore.doorsText(car.doors)?.lowercase() ?: "all closed"), color = Color(0xFFDADADA), fontFamily = MmiFont, fontSize = 24.sp)
+            if (car.doorsHeard) {
+                MmiLineIcon(MmiLine.CAR, Color(0xFFDADADA), Modifier.size(34.dp))
+                Spacer(Modifier.width(14.dp))
+                Text("Doors: " + (CarCore.doorsText(car.doors)?.lowercase() ?: "all closed"), color = Color(0xFFDADADA), fontFamily = MmiFont, fontSize = 24.sp)
+            }
         }
     }
 }
