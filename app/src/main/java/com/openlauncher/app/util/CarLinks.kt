@@ -258,7 +258,11 @@ object PhoneLink {
     const val PKG = "com.zjinnova.zlink"
     private const val LAUNCHER = "com.zjinnova.android.zlink.features.launcher"
 
-    data class Status(val connected: Boolean = false, val mode: String? = null, val inCall: Boolean = false)
+    /**
+     * [heard]: ZLink has said something since MMI started. Until then nobody knows whether a
+     * phone is connected (it may have been before MMI started), so the page must still open it.
+     */
+    data class Status(val connected: Boolean = false, val mode: String? = null, val inCall: Boolean = false, val heard: Boolean = false)
 
     private val _status = MutableStateFlow(Status())
     val status: StateFlow<Status> = _status
@@ -281,24 +285,38 @@ object PhoneLink {
     }
 
     // ZLink reports its state on its own action with an extra "status".
+    private var oddLogged = 0
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Opens the phone's screen by itself, but never over the reverse camera: after it, if still connected. */
+    private fun openWhenSafe(c: Context, left: Int = 180) {
+        if (!_status.value.connected || left == 0) return
+        if (TwBridge.reversing.value) main.postDelayed({ openWhenSafe(c, left - 1) }, 1000) else open(c)
+    }
+
     private var listening = false
     private fun listen(c: Context) {
         if (listening) return
         listening = true
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: Context, i: Intent) {
-                val st = i.getStringExtra("status") ?: return
+                val st = i.getStringExtra("status")
+                if (st == null) {
+                    // Not understood: its field names go to the log, to learn what this ZLink sends.
+                    if (oddLogged++ < 20) TwBridge.log("ZLINK other: " + runCatching { i.extras?.keySet()?.sorted()?.joinToString() }.getOrNull())
+                    return
+                }
                 val mode = i.getStringExtra("phoneMode")
                 val before = _status.value
-                _status.value = when (st) {
+                _status.value = (when (st) {
                     "CONNECTED" -> before.copy(connected = true, mode = mode ?: before.mode)
                     "DISCONNECT" -> Status()
                     "PHONE_CALL_ON" -> before.copy(inCall = true)
                     "PHONE_CALL_OFF" -> before.copy(inCall = false)
                     else -> before.copy(mode = mode ?: before.mode)
-                }
+                }).copy(heard = true)
                 TwBridge.log("ZLINK status=$st mode=$mode")
-                if (st == "CONNECTED" && !before.connected && autoOpen(ctx)) open(ctx)
+                if (st == "CONNECTED" && !before.connected && autoOpen(ctx)) openWhenSafe(ctx.applicationContext)
             }
         }
         runCatching {

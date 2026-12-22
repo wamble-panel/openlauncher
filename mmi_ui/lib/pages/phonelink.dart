@@ -27,7 +27,15 @@ class _PhoneLinkPageState extends State<PhoneLinkPage> with Live<PhoneLinkPage> 
   @override
   Widget build(BuildContext context) {
     final linked = live?['connected'] == true;
-    final mode = live?['mode'] as String?;
+    final mode = (live?['mode'] as String?) ?? '';
+    final apple = mode.startsWith('carplay') || mode.startsWith('airplay');
+    final android = mode.startsWith('auto');
+    // Connected without saying as what: either card opens it.
+    final either = linked && !apple && !android;
+    // Nothing heard from the engine yet (MMI just started): the phone may well be connected.
+    final unsure = !linked && live?['heard'] == false;
+    final open = linked || unsure ? () => Bridge.call('phoneLinkOpen') : null;
+    final unsureText = unsure ? 'Tap to open' : null;
     final available = live?['installed'] != false;
     final ap = (live?['airplay'] as Map?) ?? const {};
     final apInstalled = ap['installed'] == true;
@@ -41,9 +49,9 @@ class _PhoneLinkPageState extends State<PhoneLinkPage> with Live<PhoneLinkPage> 
         Expanded(
             child: Row(children: [
               if (available) ...[
-              Expanded(child: _Card('Apple CarPlay', active: linked && (mode ?? '').startsWith('carplay'), onTap: linked ? () => Bridge.call('phoneLinkOpen') : null)),
+              Expanded(child: _Card('Apple CarPlay', active: linked && apple || either, status: unsureText, onTap: open)),
               const SizedBox(width: 18),
-              Expanded(child: _Card('Android Auto', active: linked && (mode ?? '').startsWith('auto'), onTap: linked ? () => Bridge.call('phoneLinkOpen') : null)),
+              Expanded(child: _Card('Android Auto', active: linked && android || either, status: unsureText, onTap: open)),
               const SizedBox(width: 18),
               ],
               // Screen Mirroring: the iPhone's screen (parked) and music over Wi-Fi, by MMI's
@@ -92,7 +100,7 @@ class _Card extends StatelessWidget {
   final IconData icon;
   @override
   Widget build(BuildContext context) => Pressable(
-        // Only with a phone connected: never the engine's own start screen.
+        // Not while no phone is connected: never the engine's own start screen.
         onTap: onTap ?? () {},
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16),

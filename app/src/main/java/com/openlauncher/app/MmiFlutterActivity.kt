@@ -213,7 +213,7 @@ class MmiFlutterActivity : FlutterActivity() {
                         val st = com.openlauncher.app.util.PhoneLink.status.value
                         result.success(mapOf(
                             "installed" to com.openlauncher.app.util.PhoneLink.installed(this),
-                            "connected" to st.connected, "mode" to st.mode,
+                            "connected" to st.connected, "mode" to st.mode, "heard" to st.heard,
                             "auto" to com.openlauncher.app.util.PhoneLink.autoOpen(this),
                             "airplay" to com.openlauncher.app.util.AirPlayLink.let { ap ->
                                 val a = ap.state.value

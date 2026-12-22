@@ -134,7 +134,7 @@ object TwBridge {
             // Out of reverse: carry on with whatever was playing.
             main.postDelayed({
                 // Not into a call that came in meanwhile.
-                if (!musicPlaying() && _call.value.state == CallState.NONE) {
+                if (!musicPlaying() && _call.value.state == CallState.NONE && !PhoneLink.status.value.inCall) {
                     val controller = com.openlauncher.app.service.MediaListenerService.nowPlaying.value?.controller
                     // Play-if-paused only: re-requesting the Bluetooth source would toggle play/pause again.
                     if (controller != null) controller.transportControls.play() else btMusic(BT_PLAY)
