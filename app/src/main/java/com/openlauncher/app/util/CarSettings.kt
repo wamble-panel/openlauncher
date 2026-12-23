@@ -109,6 +109,12 @@ object CarSettings {
         return sent
     }
 
+    /** Resets the car's own trip counter 1 or 2, as the vendor's fuel page does. */
+    fun resetTrip(n: Int): Boolean {
+        if (!CarProfile.gmFrames || n !in 1..2) return false
+        return CarCore.canBoxWrite(CarSettingsModel.CHANGE, byteArrayOf(96, n.toByte()))
+    }
+
     /** Buttons of the original Opel radio (frame 0xC6): pressed, then let go. */
     private val PANEL = mapOf("ok" to 1, "settings" to 2, "bc" to 3, "left" to 4, "right" to 5)
 

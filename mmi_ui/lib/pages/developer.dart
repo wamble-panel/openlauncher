@@ -38,6 +38,19 @@ class _DevList extends StatefulWidget {
 }
 
 class _DevListState extends State<_DevList> with Live<_DevList>, SettingsState<_DevList> {
+  String? _test;
+
+  Future<void> _commandTest() async {
+    setState(() => _test = 'testing…');
+    final uid = await Bridge.call<int>('commandTest');
+    if (!mounted) return;
+    setState(() => _test = switch (uid) {
+          null => 'no answer: the unit does not take commands from MMI',
+          0 || 1000 || 2000 => 'works: Vendor apps can now be switched off there',
+          _ => 'answers, but without the rights to switch apps off (user $uid)',
+        });
+  }
+
   @override
   Widget build(BuildContext context) {
     Widget open(String label, String key, IconData icon, String sub) => MibRow(label: label, sub: sub, icon: icon, onTap: () => widget.onOpen(key));
@@ -65,6 +78,12 @@ class _DevListState extends State<_DevList> with Live<_DevList>, SettingsState<_
       ),
       open('Unit health', 'health', MibIcons.device_thermostat, 'chip temperatures, speed, memory, frame times'),
       open('Vendor apps', 'vendor', MibIcons.apps, 'which ones MMI replaces; disable them one by one'),
+      MibRow(
+        label: 'Unit command test',
+        sub: _test ?? 'changes nothing: writes one small file into the MMI folder',
+        icon: MibIcons.build,
+        onTap: _commandTest,
+      ),
       open('System tuning', 'tuning', MibIcons.build, 'root speed-up, firmware backup'),
       MibRow(label: 'OpenGL ES graphics', sub: 'try if pages stutter; used from the next start', trailing: MibToggle(value: b('gles'), onChanged: (x) => set('gles', x))),
       MibRow(label: 'Classic MMI', sub: 'switch back to the previous screens', trailing: MibToggle(value: false, onChanged: (_) => Bridge.call('classic'))),

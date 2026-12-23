@@ -50,3 +50,14 @@ twdataconfig, twupdate, private, media_data, metadata, frp, UDISK, vbmeta, vbmet
 
 ## Root
 - **Not rooted.**
+
+## Sound chip, unit commands and trip counters (from the vendor apps; not tried in the car yet)
+
+- **Sound chip:** message 266 returns the firmware text; the 4th character of its 4th part is the chip
+  (6 = Rohm). Message 257 with 255 returns its settings. On the Rohm: index 0 = mode (1 = hand-set curve,
+  6 and up = presets), 1-16 = level (14 = flat, 1 dB steps, sent with 20 filter bytes), 17-32 = width x 10,
+  33 = sample rate (0 = 44.1 kHz, 1 = 48 kHz). MMI only touches a Rohm that has answered, and saves its curve first.
+- **Unit commands:** message 40730 (3, 0, text) runs a system command for the vendor apps. MMI's test copies
+  `/proc/self/status` into its own folder to see whether it is accepted and with which rights.
+- **Car trip counters:** CAN frame 0x83 with `[96, 1]` or `[96, 2]` resets them.
+- **Fuel flow?** Frame 0x32, bytes 2-3: `00 08` at idle. MMI logs it (`FUEL` lines) to work out the unit.

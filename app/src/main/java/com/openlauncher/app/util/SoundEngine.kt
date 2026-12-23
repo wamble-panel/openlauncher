@@ -123,8 +123,17 @@ object SoundEngine {
         return FloatArray(10) { (gains[it] + LOUDNESS[it] * q).coerceIn(-MAX_DB - 6, MAX_DB + 6) }
     }
 
+    /** The curve to hear: flat when the equaliser is off. */
+    fun wanted(): FloatArray = if (enabled) effective() else FloatArray(10)
+
+    /** The sound chip took the equaliser over, or gave it back. */
+    fun chipChanged() = apply()
+
     private fun apply() {
-        val g = if (enabled) effective() else FloatArray(10)
+        val want = wanted()
+        SoundChip.setCurve(want)
+        // Never both: with the chip equalising, Android's stays flat (its limiter still works).
+        val g = if (SoundChip.on) FloatArray(10) else want
         dp?.let { d ->
             runCatching {
                 for (i in 0 until 10) d.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, CUTOFFS[i], g[i]))

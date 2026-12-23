@@ -122,6 +122,8 @@ class MmiFlutterActivity : FlutterActivity() {
                             "loudness" to se.loudness,
                             "enabled" to se.enabled,
                             "engine" to se.engine,
+                            "chipUsable" to com.openlauncher.app.util.SoundChip.usable,
+                            "chipOn" to com.openlauncher.app.util.SoundChip.on,
                         ))
                     }
                     "soundSet" -> {
@@ -131,6 +133,7 @@ class MmiFlutterActivity : FlutterActivity() {
                     "soundPreset" -> { com.openlauncher.app.util.SoundEngine.usePreset(arg<String>("name") ?: "Flat"); result.success(null) }
                     "soundLoudness" -> { com.openlauncher.app.util.SoundEngine.setLoudness(arg<Boolean>("on") == true); result.success(null) }
                     "soundEnabled" -> { com.openlauncher.app.util.SoundEngine.setEnabled(arg<Boolean>("on") == true); result.success(null) }
+                    "soundChip" -> result.success(com.openlauncher.app.util.SoundChip.setOn(arg<Boolean>("on") == true))
                     "eqPreset" -> { Eq.choose(prefs, arg<String>("name") ?: "Flat"); result.success(null) }
                     "speedVolume" -> { SpeedVolume.setLevel(this, arg<Int>("level") ?: 0); result.success(null) }
                     "settingsGet" -> result.success(car.settings())
@@ -198,6 +201,14 @@ class MmiFlutterActivity : FlutterActivity() {
                     "carGet" -> result.success(carInfo())
                     "carSettingsGet" -> result.success(com.openlauncher.app.util.CarSettings.get())
                     "carSettingsSet" -> result.success(com.openlauncher.app.util.CarSettings.set(arg<String>("key") ?: "", (arg<Number>("value") ?: -1).toInt()))
+                    "tripsGet" -> result.success(com.openlauncher.app.util.TripLog.get(this))
+                    "tripsPrice" -> { com.openlauncher.app.util.TripLog.setPrice(this, (arg<Number>("price") ?: 0).toFloat()); result.success(null) }
+                    "tripsClear" -> { com.openlauncher.app.util.TripLog.clear(this); result.success(null) }
+                    "carTripReset" -> result.success(com.openlauncher.app.util.CarSettings.resetTrip((arg<Number>("n") ?: 0).toInt()))
+                    "commandTest" -> scope.launch { result.success(com.openlauncher.app.util.UnitCommand.test(this@MmiFlutterActivity)) }
+                    "vendorSwitch" -> scope.launch {
+                        result.success(VendorApps.switch(this@MmiFlutterActivity, arg<String>("pkg") ?: "", arg<Boolean>("on") == true))
+                    }
                     "carPanelKey" -> result.success(com.openlauncher.app.util.CarSettings.panelKey(arg<String>("key") ?: ""))
                     "updateGet" -> result.success(UpdateFlow.state(this))
                     // Developer page: PIN and the vendor car list (read only).

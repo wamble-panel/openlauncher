@@ -647,7 +647,15 @@ internal object VendorApps {
         Row("com.tw.rightview", "Right-side camera", "keep", "Needed only with a side camera"),
     )
 
-    fun list(c: Context): Map<String, Any?> = mapOf("apps" to ROWS.mapNotNull { r ->
+    /** Off only for apps MMI fully replaces; back on for any of them. */
+    suspend fun switch(c: Context, pkg: String, on: Boolean): Boolean {
+        val row = ROWS.firstOrNull { it.pkg == pkg } ?: return false
+        return (on || row.status == "safe") && com.openlauncher.app.util.UnitCommand.switchApp(c, pkg, on)
+    }
+
+    fun list(c: Context): Map<String, Any?> = mapOf(
+        "canSwitch" to com.openlauncher.app.util.UnitCommand.canSwitchApps(c),
+        "apps" to ROWS.mapNotNull { r ->
         val info = runCatching { c.packageManager.getApplicationInfo(r.pkg, 0) }.getOrNull() ?: return@mapNotNull null
         mapOf("pkg" to r.pkg, "name" to r.name, "status" to r.status, "note" to r.note, "enabled" to info.enabled)
     })

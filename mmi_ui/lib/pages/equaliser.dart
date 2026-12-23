@@ -45,6 +45,7 @@ class _EqualiserPageState extends State<EqualiserPage> {
   String preset = 'Natural';
   bool loudness = true, enabled = true;
   String engine = 'dynamics';
+  bool chipUsable = false, chipOn = false;
   int band = 5;
 
   @override
@@ -64,6 +65,8 @@ class _EqualiserPageState extends State<EqualiserPage> {
       loudness = m['loudness'] == true;
       enabled = m['enabled'] == true;
       engine = m['engine'] as String;
+      chipUsable = m['chipUsable'] == true;
+      chipOn = m['chipOn'] == true;
     });
   }
 
@@ -189,12 +192,28 @@ class _EqualiserPageState extends State<EqualiserPage> {
                     Bridge.call('soundEnabled', {'on': v});
                   }),
                 ),
+                // Only when the car's sound chip is one MMI knows and it has answered.
+                if (chipUsable)
+                  MibRow(
+                    label: 'Use sound chip',
+                    sub: 'for everything, FM radio too',
+                    height: 78,
+                    trailing: MibToggle(value: chipOn, onChanged: _chip),
+                  ),
               ]),
             ),
           ]),
         ),
       ]),
     );
+  }
+
+  // The switch shows what the chip answered, not what was tapped.
+  Future<void> _chip(bool on) async {
+    setState(() => chipOn = on);
+    await Bridge.call('soundChip', {'on': on});
+    await Future<void>.delayed(Duration(milliseconds: on ? 2700 : 300));
+    if (mounted) await _load();
   }
 
   void _nudge(double d) {

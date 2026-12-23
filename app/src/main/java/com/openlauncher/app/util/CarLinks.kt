@@ -219,7 +219,7 @@ object Amplifier {
     private fun prefs(c: Context) = c.getSharedPreferences("mmi_amp", Context.MODE_PRIVATE)
 
     /** "rohm", "other", or "auto" (until known: Rohm on TS10S firmware, else other). */
-    fun chip(c: Context): String = prefs(c).getString("chip", null) ?: run {
+    fun chip(c: Context): String = prefs(c).getString("chip", null) ?: SoundChip.type?.let { if (it == RohmEq.ROHM) "rohm" else "other" } ?: run {
         val v = runCatching {
             @Suppress("PrivateApi")
             Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "ro.systemtw.version") as String

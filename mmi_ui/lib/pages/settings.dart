@@ -191,6 +191,7 @@ class _CategoryPageState extends State<CategoryPage> with Live<CategoryPage>, Se
             const SizedBox(height: 10),
           ],
           open('Car settings', 'carsettings', icon: MibIcons.lock, sub: 'door locking, lights, wipers; original Opel display'),
+          open('Trips', 'trips', icon: MibIcons.speed, sub: 'every drive: distance, time, fuel and cost'),
           open('Car buttons', 'carkeys', icon: MibIcons.tune, sub: 'give unknown steering-wheel or dash buttons a job'),
           open('Car information', 'carinfo', icon: MibIcons.directions_car),
           open('Diagnostics', 'classic:DIAGNOSTICS', icon: MibIcons.build),
@@ -274,9 +275,16 @@ class _VendorAppsPageState extends State<VendorAppsPage> with Live<VendorAppsPag
   static const _label = {'safe': 'MMI replaces it', 'test': 'Test in the car first', 'keep': 'Keep for now'};
   static const _color = {'safe': Color(0xFF5BD35B), 'test': Color(0xFFF0A030), 'keep': Color(0xFFA6A6A6)};
 
+  Future<void> _switch(Object? pkg, bool on) async {
+    await Bridge.call('vendorSwitch', {'pkg': pkg, 'on': on});
+    if (mounted) await refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
     final apps = ((live?['apps'] as List?) ?? const []).cast<Map<Object?, Object?>>();
+    // After the command test on the developer page has worked: switches right here.
+    final canSwitch = live?['canSwitch'] == true;
     return ListView(padding: const EdgeInsets.only(top: 8, bottom: 24), children: [
       for (final a in apps)
         Pressable(
@@ -299,7 +307,10 @@ class _VendorAppsPageState extends State<VendorAppsPage> with Live<VendorAppsPag
                 Text(a['enabled'] == true ? 'On' : 'Disabled', style: Mib.text(19, color: Mib.grey)),
               ]),
               const SizedBox(width: 12),
-              const Icon(MibIcons.chevron_right, size: 32, color: Mib.white),
+              if (canSwitch && (a['status'] == 'safe' || a['enabled'] != true))
+                MibToggle(value: a['enabled'] == true, onChanged: (x) => _switch(a['pkg'], x))
+              else
+                const Icon(MibIcons.chevron_right, size: 32, color: Mib.white),
             ]),
           ),
         ),

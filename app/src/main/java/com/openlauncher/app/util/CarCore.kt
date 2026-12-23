@@ -51,6 +51,8 @@ object CarCore {
     )
     // The radio's own messages, as the vendor radio app opens them, so MMI is the whole radio.
     private val RADIO_IDS = shortArrayOf(RADIO_PRESET.toShort(), RADIO_RDS.toShort(), RADIO_TEXT.toShort(), RADIO_CMD.toShort())
+    // The sound chip's settings and the firmware text that says which chip it is.
+    private val SOUND_IDS = shortArrayOf(SoundChip.AUDIO.toShort(), SoundChip.VERSION.toShort())
 
     /** What the tuner reports: the real frequency, RDS name and text, seek / stereo state, its presets. */
     data class RadioState(
@@ -92,8 +94,9 @@ object CarCore {
         runCatching {
             val cls = Class.forName("android.tw.john.TWUtil")
             val util = cls.getConstructor().newInstance()
-            // With the radio ids first; if the library refuses those, the original set.
-            var opened = cls.getMethod("open", ShortArray::class.java).invoke(util, IDS + RADIO_IDS) as Int
+            // Everything first; if the library refuses, without the sound chip, then the original set.
+            var opened = cls.getMethod("open", ShortArray::class.java).invoke(util, IDS + RADIO_IDS + SOUND_IDS) as Int
+            if (opened != 0) opened = cls.getMethod("open", ShortArray::class.java).invoke(util, IDS + RADIO_IDS) as Int
             if (opened != 0) opened = cls.getMethod("open", ShortArray::class.java).invoke(util, IDS) as Int
             if (opened != 0) { status = "Car library refused (open $opened)"; return }
             val handler = object : Handler(Looper.getMainLooper()) {
@@ -127,21 +130,35 @@ object CarCore {
         }.getOrDefault(false)
     }
 
-    private var bytesMethod: java.lang.reflect.Method? = null
+    /** The short form, used for questions ("send me your settings"). */
+    fun write(what: Int, arg1: Int): Boolean {
+        val util = tw ?: return false
+        return runCatching {
+            util.javaClass.getMethod("write", Int::class.java, Int::class.java).invoke(util, what, arg1)
+            true
+        }.getOrElse { write(what, arg1, 0) }
+    }
 
-    /** Sends a frame with data to the CAN box, as the vendor's car settings app does. */
-    fun canBoxWrite(id: Int, data: ByteArray): Boolean {
+    private val objectMethods = java.util.concurrent.ConcurrentHashMap<Class<*>, java.lang.reflect.Method>()
+
+    /** A command with data: bytes or text. */
+    fun writeObject(what: Int, arg1: Int, arg2: Int, data: Any): Boolean {
         val util = tw ?: return false
         return runCatching {
             val int = Int::class.javaPrimitiveType
-            val m = bytesMethod ?: util.javaClass.methods.first {
-                val p = it.parameterTypes
-                it.name == "write" && p.size == 4 && p.take(3).all { t -> t == int } && p[3].isAssignableFrom(ByteArray::class.java)
-            }.also { bytesMethod = it }
-            m.invoke(util, CANBOX, id, data.size, data)
+            val m = objectMethods.getOrPut(data.javaClass) {
+                util.javaClass.methods.first {
+                    val p = it.parameterTypes
+                    it.name == "write" && p.size == 4 && p.take(3).all { t -> t == int } && p[3].isAssignableFrom(data.javaClass)
+                }
+            }
+            m.invoke(util, what, arg1, arg2, data)
             true
-        }.getOrElse { e -> TwBridge.log("CAN box write failed: $e"); false }
+        }.getOrElse { e -> TwBridge.log("Car library write $what failed: $e"); false }
     }
+
+    /** Sends a frame with data to the CAN box, as the vendor's car settings app does. */
+    fun canBoxWrite(id: Int, data: ByteArray): Boolean = writeObject(CANBOX, id, data.size, data)
 
     // Radio straight to the MCU, without opening the vendor radio app.
     private const val SOURCE_REQUEST = 40465 // 0x9E11
@@ -186,6 +203,8 @@ object CarCore {
                 val front = (15..18).map { u(b, it) }.filter { it > 0 }.minOrNull()
                 update { it.copy(rearCm = rear, frontCm = front) }
             }
+            SoundChip.AUDIO -> if (b != null) SoundChip.onState(b)
+            SoundChip.VERSION -> if (m.arg1 == 0) (m.obj as? String)?.let { SoundChip.onVersion(it) }
             RADIO -> radio(m)
             RADIO_PRESET -> {
                 val idx = m.arg1 and 0xFF
@@ -209,6 +228,7 @@ object CarCore {
         if (id == 0x24) { if (!CarProfile.raiseDoors) return } else if (!CarProfile.gmFrames) return
         when (id) {
             CarSettingsModel.VALUES_A, CarSettingsModel.VALUES_B, CarSettingsModel.SUPPORTED -> CarSettings.onFrame(id, b)
+            0x32 -> fuelLog(b)
             0x4A -> when (u(b, 0)) {
                 1 -> if (b.size >= 6) {
                     val kpa = (2..5).map { i -> u(b, i) * 4 }
@@ -246,6 +266,19 @@ object CarCore {
                 it.copy(speedKmh = u(b, 0).takeIf { s -> s != 255 }, rangeKm = be16(b, 1).takeIf { r -> r != 0xFFFF } ?: it.rangeKm)
             }.also { CarWarnings.reading(WarningRules.Kind.RANGE, _data.value.rangeKm?.toFloat()) }
         }
+    }
+
+    // Engine speed, then a number that looks like the fuel flow. Logged with the speed twice a
+    // minute, to find out its unit from real drives before MMI shows it.
+    private var fuelLogged = 0
+    private var fuelLoggedAt = 0L
+    private fun fuelLog(b: ByteArray) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (b.size < 4 || fuelLogged >= 60 || (fuelLogged > 0 && now - fuelLoggedAt < 30_000)) return
+        fuelLogged++
+        fuelLoggedAt = now
+        val d = _data.value
+        TwBridge.log("FUEL rpm=${be16(b, 0)} flow=${be16(b, 2)} speed=${CarInfoLink.info.value.speedKmh ?: d.speedKmh} avg=${d.avgConsumption}")
     }
 
     /** Radio status (0x0401): arg1 1 = band, 2 = frequency (+ station name in obj). */

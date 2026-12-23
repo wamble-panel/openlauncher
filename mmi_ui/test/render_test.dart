@@ -34,7 +34,7 @@ final _demo = <String, Object?>{
     'gains': [1.0, 1.0, -1.5, -2.0, -0.5, 0.0, 1.5, 1.5, 1.0, 0.5],
     'effective': [3.4, 3.0, -0.3, -1.6, -0.5, 0.0, 1.5, 1.9, 2.0, 1.7],
     'centres': [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
-    'preset': 'Natural', 'loudness': true, 'enabled': true, 'engine': 'dynamics',
+    'preset': 'Natural', 'loudness': true, 'enabled': true, 'engine': 'dynamics', 'chipUsable': true, 'chipOn': true,
     'presets': [
       {'name': 'Flat', 'about': 'Nothing changed: the recording as it is.'},
       {'name': 'Natural', 'about': 'Made for a car cabin: tames the boom cars add around 125–250 Hz and lifts voice clarity a little.'},
@@ -43,7 +43,16 @@ final _demo = <String, Object?>{
       {'name': 'Voice', 'about': 'News, podcasts and calls: less rumble, clearer speech over road noise.'},
     ],
   },
+  'tripsGet': {
+    'price': 1.75, 'carTrips': true,
+    'now': {'start': 1793000000000, 'end': 1793001500000, 'km': 18.4, 'minutes': 24.0, 'average': 46.0, 'max': 98, 'litres': 1.29},
+    'trips': [
+      {'start': 1792910000000, 'end': 1792914500000, 'km': 81.3, 'minutes': 74.0, 'average': 66.0, 'max': 128, 'litres': 5.69},
+      {'start': 1792820000000, 'end': 1792820700000, 'km': 6.2, 'minutes': 13.0, 'average': 29.0, 'max': 54, 'litres': null},
+    ],
+  },
   'vendorGet': {
+    'canSwitch': true,
     'apps': [
       {'pkg': 'com.dofun.variety', 'name': 'Vendor home screen', 'status': 'safe', 'note': 'MMI is the home screen', 'enabled': true},
       {'pkg': 'com.tw.radio', 'name': 'Radio', 'status': 'test', 'note': 'MMI is the whole radio; check tuning, names and car buttons first', 'enabled': true},
