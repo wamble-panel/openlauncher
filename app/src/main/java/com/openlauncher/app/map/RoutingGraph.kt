@@ -106,6 +106,19 @@ class RoutingGraph private constructor(private val buf: ByteBuffer) {
         return lat to lon
     }
 
+    // One point at a time, for drawing thousands of roads without creating objects.
+    fun pointCount(u: Int) = usegGeomCount.get(u) + 2
+    fun pointLatE6(u: Int, i: Int): Int = when (i) {
+        0 -> nodeLat.get(usegFrom.get(u))
+        usegGeomCount.get(u) + 1 -> nodeLat.get(usegTo.get(u))
+        else -> geomLat.get(usegGeomStart.get(u) + i - 1)
+    }
+    fun pointLonE6(u: Int, i: Int): Int = when (i) {
+        0 -> nodeLon.get(usegFrom.get(u))
+        usegGeomCount.get(u) + 1 -> nodeLon.get(usegTo.get(u))
+        else -> geomLon.get(usegGeomStart.get(u) + i - 1)
+    }
+
     /** Every road segment with a point within [radiusM] of a position (each once). */
     fun forEachSegmentNear(lat: Double, lon: Double, radiusM: Double, block: (Int) -> Unit) {
         val latE6 = (lat * 1e6).toInt()
@@ -116,14 +129,17 @@ class RoutingGraph private constructor(private val buf: ByteBuffer) {
         val r1 = (latE6 + dLat - gridMinLat) / gridCell
         val c0 = (lonE6 - dLon - gridMinLon) / gridCell
         val c1 = (lonE6 + dLon - gridMinLon) / gridCell
-        val seen = HashSet<Int>()
+        val seen = java.util.BitSet(usegCount)
         for (row in r0..r1) for (col in c0..c1) {
             if (col < 0 || col >= gridCols) continue
             val k = binarySearch(gridKeys, gridKeyCount, row * gridCols + col)
             if (k < 0) continue
             for (i in gridOff.get(k) until gridOff.get(k + 1)) {
                 val u = gridEntries.get(i)
-                if (seen.add(u)) block(u)
+                if (!seen.get(u)) {
+                    seen.set(u)
+                    block(u)
+                }
             }
         }
     }

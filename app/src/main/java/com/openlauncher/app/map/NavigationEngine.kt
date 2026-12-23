@@ -63,8 +63,11 @@ object NavigationEngine {
     private val worker = Dispatchers.Default.limitedParallelism(1)
 
     private var context: Context? = null
-    private var graph: RoutingGraph? = null
-    private var planner: RoutePlanner? = null
+    @Volatile private var graph: RoutingGraph? = null
+    @Volatile private var planner: RoutePlanner? = null
+    // Route searches have their own thread: guidance, speed limit and camera warnings carry
+    // on with every GPS fix while a new route is being worked out.
+    private val router = Dispatchers.Default.limitedParallelism(1)
     // Goes up with every new destination and with Stop: a route search still running for
     // an older request gives up instead of keeping the route worker busy.
     @Volatile private var request = 0
@@ -231,9 +234,9 @@ object NavigationEngine {
 
     /** Plans a route from the last GPS fix. Without routing data it falls back to a direct line. */
     fun navigateTo(place: Place) {
-        request++
+        val mine = ++request
         context?.let { NavigationService.start(it) }
-        scope.launch(worker) { navigateNow(place) }
+        scope.launch(worker) { if (mine == request) navigateNow(place) }
     }
 
     private fun navigateNow(place: Place) {
@@ -241,31 +244,47 @@ object NavigationEngine {
         arrivalSpoken = false
         progressIndex = 0
         awaitingFix = false
-        _state.update { it.copy(destination = place, route = null, calculating = true, message = null, arrived = false, next = null) }
+        _state.update { it.copy(destination = place, route = null, calculating = true, rerouting = false, message = null, arrived = false, next = null) }
         if (graph == null) loadData()
-        val g = graph
-        val message: String?
-        var route: Route? = null
         when {
-            g == null -> message = "Routing data not imported — showing direct line"
+            graph == null -> _state.update { it.copy(calculating = false, message = "Routing data not imported — showing direct line") }
             lastLat.isNaN() -> {
                 awaitingFix = true
-                message = "Waiting for GPS to plan the route"
+                _state.update { it.copy(calculating = false, message = "Waiting for GPS to plan the route") }
             }
-            else -> {
-                route = plan(g, lastLat, lastLon, _state.value.course.takeIf { _state.value.speedKmh > 5f }, place)
-                message = if (route == null) "No road route found — showing direct line" else null
-            }
+            else -> firstRoute(place, _state.value.course.takeIf { _state.value.speedKmh > 5f })
         }
-        _state.update { it.copy(route = route, calculating = false, message = message) }
+    }
+
+    private fun firstRoute(place: Place, heading: Float?) = findRoute(place, heading) { route ->
+        progressIndex = 0
+        offRouteFixes = 0
+        _state.update {
+            it.copy(route = route, calculating = false, message = if (route == null) "No road route found — showing direct line" else null)
+        }
         route?.maneuvers?.firstOrNull()?.let { if (it.type == ManeuverType.DEPART) speak(it.spokenText) }
     }
 
-    private fun plan(g: RoutingGraph, lat: Double, lon: Double, heading: Float?, place: Place): Route? {
+    /**
+     * Searches from the last position on the route thread; [done] runs back on the guidance
+     * thread, unless Stop or another destination came in the meantime.
+     */
+    private fun findRoute(place: Place, heading: Float?, done: (Route?) -> Unit) {
+        val g = graph ?: return done(null)
+        val mine = request
+        val lat = lastLat
+        val lon = lastLon
+        scope.launch(router) {
+            if (mine != request) return@launch
+            val route = plan(g, lat, lon, heading, place, mine)
+            kotlinx.coroutines.withContext(worker) { if (mine == request) done(route) }
+        }
+    }
+
+    private fun plan(g: RoutingGraph, lat: Double, lon: Double, heading: Float?, place: Place, mine: Int): Route? {
         val start = g.snap(lat, lon, heading, 400.0) ?: return null
         val end = g.snap(place.lat, place.lon, null, 3000.0) ?: return null
-        val p = planner ?: RoutePlanner(g).also { planner = it }
-        val mine = request
+        val p = planner?.takeIf { it.graph === g } ?: RoutePlanner(g).also { planner = it }
         return runCatching { p.plan(start, end, heading, cancelled = { request != mine }) }.getOrNull()
     }
 
@@ -274,16 +293,10 @@ object NavigationEngine {
         lastLon = lon
         if (awaitingFix) {
             awaitingFix = false
-            val g = graph
             val dest = _state.value.destination
-            if (g != null && dest != null) {
+            if (graph != null && dest != null) {
                 _state.update { it.copy(calculating = true) }
-                val route = plan(g, lat, lon, null, dest)
-                _state.update {
-                    it.copy(route = route, calculating = false,
-                        message = if (route == null) "No road route found — showing direct line" else null)
-                }
-                route?.maneuvers?.firstOrNull()?.let { if (it.type == ManeuverType.DEPART) speak(it.spokenText) }
+                firstRoute(dest, null)
             }
         }
         var course = _state.value.course
@@ -318,7 +331,8 @@ object NavigationEngine {
             remaining = (route.lengthM - along).coerceAtLeast(0.0)
             remainingS = (route.durationS - route.timeAt(along)).coerceAtLeast(0.0)
             limit = route.pieceAtPoint(index)?.let { graph?.maxspeed(it.useg) } ?: 0
-            if (next != null && mi >= 0) announce(mi, next, distNext, speedMps)
+            // While a new route is being worked out, the old one's turns are not read out.
+            if (next != null && mi >= 0 && !_state.value.rerouting) announce(mi, next, distNext, speedMps)
             if (remaining < 30.0) {
                 arrived = true
                 if (!arrivalSpoken) {
@@ -350,20 +364,22 @@ object NavigationEngine {
     }
 
     private fun reroute(heading: Float?) {
-        val g = graph ?: return
         val dest = _state.value.destination ?: return
+        if (graph == null) return
         _state.update { it.copy(rerouting = true) }
         speak("Recalculating")
-        val route = plan(g, lastLat, lastLon, heading, dest)
-        if (route != null) {
-            spokenStage.clear()
-            progressIndex = 0
-        } else {
-            // No other way found: keep the route and the place on it, and look again later
-            // instead of saying "Recalculating" every few seconds.
-            rerouteAfter = android.os.SystemClock.elapsedRealtime() + 20_000
+        findRoute(dest, heading) { route ->
+            offRouteFixes = 0
+            if (route != null) {
+                spokenStage.clear()
+                progressIndex = 0
+            } else {
+                // No other way found: keep the route and the place on it, and look again later
+                // instead of saying "Recalculating" every few seconds.
+                rerouteAfter = android.os.SystemClock.elapsedRealtime() + 20_000
+            }
+            _state.update { it.copy(route = route ?: it.route, rerouting = false) }
         }
-        _state.update { it.copy(route = route ?: it.route, rerouting = false) }
     }
 
     /** Nearest point on the route around the last known progress: (point index, along metres, offset metres). */

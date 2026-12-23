@@ -210,6 +210,7 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
         private var vertices = 0
 
         override fun onDrawFrame(gl: GL10?) {
+            pace()
             val t0 = System.nanoTime()
             drawFrame()
             val t1 = System.nanoTime()
@@ -228,6 +229,19 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
             }
         }
         private var prevFrameAt = 0L
+
+        /**
+         * About 30 frames a second while driving: plenty for a map, and half the work, so
+         * music, CarPlay and guidance get the rest. Dragging the map runs at full speed.
+         */
+        private var frameStart = 0L
+        private fun pace() {
+            if (following && lastFrame != 0L) {
+                val wait = FRAME_MS - (SystemClock.uptimeMillis() - frameStart)
+                if (wait in 1..FRAME_MS) SystemClock.sleep(wait)
+            }
+            frameStart = SystemClock.uptimeMillis()
+        }
 
         private fun drawFrame() {
             val now = SystemClock.uptimeMillis()
@@ -279,7 +293,7 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
             camReady = true
 
             // Keep road geometry around the camera; rebuild when it drifts away.
-            if (!building && (!haveRoads || hypot(camX, camY) > REBUILD_M)) requestRoads(originLat + camY / my, originLon + camX / mx)
+            if (!building && builtRoads == null && (!haveRoads || hypot(camX, camY) > REBUILD_M)) requestRoads(originLat + camY / my, originLon + camX / mx)
             builtRoads?.let { uploadRoads(it) }
             if (routeShown != routeVersion && builtRoute == null) requestRoute()
             builtRoute?.let { uploadRoute(it) }
@@ -400,7 +414,7 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
 
         private inner class BuiltRoute(val version: Int, val lat: Double, val lon: Double, val data: FloatArray)
 
-        private inner class Built(val lat: Double, val lon: Double, val data: FloatArray, val start: IntArray, val count: IntArray)
+        private inner class Built(val lat: Double, val lon: Double, val data: FloatBuffer, val floats: Int, val start: IntArray, val count: IntArray)
 
         private fun requestRoads(lat: Double, lon: Double) {
             val graph = NavigationEngine.roads ?: return
@@ -417,38 +431,40 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
 
         private fun buildRoads(g: RoutingGraph, lat: Double, lon: Double): Built {
             val lx = 111_320.0 * cos(Math.toRadians(lat))
-            val tiers = Array(TIERS) { FloatList() }
+            val tiers = roadTiers
+            for (t in tiers) t.size = 0
             g.forEachSegmentNear(lat, lon, MAJOR_RADIUS_M) { u ->
                 val tier = TIER_OF_CLASS.getOrElse(g.roadClass(u)) { 1 }
-                val (pLat, pLon) = g.polyline(u)
-                val near = tier >= 2 || run {
-                    val dy = (pLat[0] / 1e6 - lat) * my
-                    val dx = (pLon[0] / 1e6 - lon) * lx
-                    dx * dx + dy * dy < MINOR_RADIUS_M * MINOR_RADIUS_M
-                }
-                if (!near) return@forEachSegmentNear
+                var x = (g.pointLonE6(u, 0) / 1e6 - lon) * lx
+                var y = (g.pointLatE6(u, 0) / 1e6 - lat) * my
+                if (tier < 2 && x * x + y * y >= MINOR_RADIUS_M * MINOR_RADIUS_M) return@forEachSegmentNear
                 val out = tiers[tier]
-                for (i in 0 until pLat.size - 1) {
-                    segment(
-                        out,
-                        ((pLon[i] / 1e6 - lon) * lx).toFloat(), ((pLat[i] / 1e6 - lat) * my).toFloat(),
-                        ((pLon[i + 1] / 1e6 - lon) * lx).toFloat(), ((pLat[i + 1] / 1e6 - lat) * my).toFloat(),
-                    )
+                for (i in 1 until g.pointCount(u)) {
+                    val nx = (g.pointLonE6(u, i) / 1e6 - lon) * lx
+                    val ny = (g.pointLatE6(u, i) / 1e6 - lat) * my
+                    segment(out, x.toFloat(), y.toFloat(), nx.toFloat(), ny.toFloat())
+                    x = nx; y = ny
                 }
             }
             val total = tiers.sumOf { it.size }
-            val data = FloatArray(total)
+            // Reused, and filled here in the background: the drawing thread only hands it to the
+            // GPU. Safe, because no new build starts while one is waiting to be handed over.
+            val data = roadBuffer?.takeIf { it.capacity() >= total } ?: floatBuffer(total + total / 4).also { roadBuffer = it }
+            data.clear()
             val start = IntArray(TIERS)
             val count = IntArray(TIERS)
             var at = 0
             for (t in 0 until TIERS) {
                 start[t] = at / FLOATS
                 count[t] = tiers[t].size / FLOATS
-                System.arraycopy(tiers[t].items, 0, data, at, tiers[t].size)
+                data.put(tiers[t].items, 0, tiers[t].size)
                 at += tiers[t].size
             }
-            return Built(lat, lon, data, start, count)
+            data.flip()
+            return Built(lat, lon, data, total, start, count)
         }
+        private val roadTiers = Array(TIERS) { FloatList() }
+        private var roadBuffer: FloatBuffer? = null
 
         private fun uploadRoads(b: Built) {
             builtRoads = null
@@ -459,9 +475,9 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
             camX = reX(camX); camY = reY(camY); carX = reX(carX); carY = reY(carY)
             originLat = b.lat; originLon = b.lon; mx = newMx
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, roadVbo)
-            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, b.data.size * 4, floats(b.data), GLES20.GL_STATIC_DRAW)
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, b.floats * 4, b.data, GLES20.GL_STATIC_DRAW)
             tierStart = b.start; tierCount = b.count
-            vertices = b.data.size / FLOATS
+            vertices = b.floats / FLOATS
             haveRoads = true
             routeShown = -1 // the route is in the old origin's metres
         }
@@ -476,11 +492,16 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
             background {
                 val out = FloatList()
                 if (r != null) {
-                    for (i in 0 until r.lat.size - 1) segment(
-                        out,
-                        ((r.lon[i] - oLon) * lx).toFloat(), ((r.lat[i] - oLat) * my).toFloat(),
-                        ((r.lon[i + 1] - oLon) * lx).toFloat(), ((r.lat[i + 1] - oLat) * my).toFloat(),
-                    )
+                    // Only the part around the camera (it is redone as the car moves on): a route
+                    // across the country would be megabytes of lines nobody sees.
+                    for (i in 0 until r.lat.size - 1) {
+                        val x0 = (r.lon[i] - oLon) * lx; val y0 = (r.lat[i] - oLat) * my
+                        val x1 = (r.lon[i + 1] - oLon) * lx; val y1 = (r.lat[i + 1] - oLat) * my
+                        if (maxOf(x0, x1) < -ROUTE_NEAR_M || minOf(x0, x1) > ROUTE_NEAR_M ||
+                            maxOf(y0, y1) < -ROUTE_NEAR_M || minOf(y0, y1) > ROUTE_NEAR_M
+                        ) continue
+                        segment(out, x0.toFloat(), y0.toFloat(), x1.toFloat(), y1.toFloat())
+                    }
                 } else if (direct != null) {
                     segment(
                         out,
@@ -520,6 +541,8 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
         private const val TIERS = 5
         private const val MAJOR_RADIUS_M = 4000.0
         private const val MINOR_RADIUS_M = 1600.0
+        private const val ROUTE_NEAR_M = 20_000.0
+        private const val FRAME_MS = 31L // just under two screen refreshes
         private const val REBUILD_M = 1100.0
         private const val FIX_LATENCY_MS = 500L
         private const val ANCHOR_Y = -0.42
@@ -555,8 +578,8 @@ class RetroMapView(context: Context) : GLSurfaceView(context) {
         private fun angle(a: Float, b: Float) = ((b - a) % 360f + 540f) % 360f - 180f
         private fun turnToward(from: Float, to: Float, k: Float) = ((from + angle(from, to) * k) % 360f + 360f) % 360f
 
-        private fun floats(a: FloatArray): FloatBuffer =
-            ByteBuffer.allocateDirect(a.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(a); position(0) }
+        private fun floatBuffer(n: Int): FloatBuffer = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        private fun floats(a: FloatArray): FloatBuffer = floatBuffer(a.size).apply { put(a); position(0) }
 
         private const val VERTEX = """
             uniform mat4 u_mvp;

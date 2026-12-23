@@ -75,6 +75,7 @@ class Route(
  * primitive arrays stamped per run, so a route allocates almost nothing.
  */
 class RoutePlanner(private val g: RoutingGraph) {
+    val graph: RoutingGraph get() = g
     private val stamp = IntArray(g.nodeCount)
     private val cost = FloatArray(g.nodeCount)
     private val parent = IntArray(g.nodeCount)
@@ -88,8 +89,25 @@ class RoutePlanner(private val g: RoutingGraph) {
      * request or Stop replaced this one, or after [budgetMs] (checked every few thousand
      * steps), so the single route worker is never stuck on a hopeless search.
      */
-    fun plan(from: Snap, to: Snap, heading: Float?, cancelled: () -> Boolean = { false }, budgetMs: Long = 8_000): Route? {
-        val startedAt = System.nanoTime() / 1_000_000
+    fun plan(from: Snap, to: Snap, heading: Float?, cancelled: () -> Boolean = { false }, budgetMs: Long = 45_000): Route? {
+        val giveUpAt = System.nanoTime() / 1_000_000 + budgetMs
+        // Side streets only matter near the two ends. Without them in between a long search is
+        // many times shorter; if that finds nothing, every road is tried.
+        val far = distanceMeters(from.lat, from.lon, to.lat, to.lon) > 2 * SIDE_STREETS_M
+        if (far) {
+            search(from, to, heading, cancelled, giveUpAt, mainRoadsBetween = true)?.let { return it }
+            if (cancelled()) return null
+        }
+        return search(from, to, heading, cancelled, giveUpAt, mainRoadsBetween = false)
+    }
+
+    /** Junctions looked at by the last search, for timing tests. */
+    internal var visited = 0
+        private set
+
+    private fun search(
+        from: Snap, to: Snap, heading: Float?, cancelled: () -> Boolean, giveUpAt: Long, mainRoadsBetween: Boolean,
+    ): Route? {
         val s = from.useg
         val t = to.useg
         val sLen = g.lengthM(s)
@@ -108,10 +126,29 @@ class RoutePlanner(private val g: RoutingGraph) {
         val targetLat = to.lat
         val targetLon = to.lon
         val cosLat = cos(Math.toRadians(targetLat))
+        val startLat = from.lat
+        val startLon = from.lon
+        /** The smallest road still used at a junction: every road near the ends, main roads far out. */
+        fun lastClass(node: Int): Int {
+            if (!mainRoadsBetween) return Int.MAX_VALUE
+            val lat = g.latE6(node) / 1e6
+            val lon = g.lonE6(node) / 1e6
+            fun d2(la: Double, lo: Double): Double {
+                val dy = (lat - la) * 111320.0
+                val dx = (lon - lo) * 111320.0 * cosLat
+                return dx * dx + dy * dy
+            }
+            val d = minOf(d2(startLat, startLon), d2(targetLat, targetLon))
+            return when {
+                d < SIDE_STREETS_M * SIDE_STREETS_M -> Int.MAX_VALUE
+                d < LOCAL_ROADS_M * LOCAL_ROADS_M -> LAST_LOCAL_CLASS
+                else -> LAST_MAIN_CLASS
+            }
+        }
         fun h(node: Int): Float {
             val dy = (g.latE6(node) / 1e6 - targetLat) * 111320.0
             val dx = (g.lonE6(node) / 1e6 - targetLon) * 111320.0 * cosLat
-            return (sqrt(dx * dx + dy * dy) / 36.1).toFloat() // 130 km/h upper bound
+            return (sqrt(dx * dx + dy * dy) / 33.3).toFloat() // 120 km/h: a little above the fastest road in the map data
         }
         fun seed(node: Int, seconds: Double) {
             val c = seconds.toFloat()
@@ -145,12 +182,15 @@ class RoutePlanner(private val g: RoutingGraph) {
             val gCost = cost[node]
             if (f > gCost + h(node) + 0.01f) continue
             if (++popped > 4_000_000) return null
-            if ((popped and 4095) == 0 && (cancelled() || System.nanoTime() / 1_000_000 - startedAt > budgetMs)) return null
+            if ((popped and 4095) == 0 && (cancelled() || System.nanoTime() / 1_000_000 > giveUpAt)) return null
             if (node == g.from(t) && viaFrom >= 0 && gCost + viaFrom < best) { best = (gCost + viaFrom).toFloat(); bestEnd = node }
             if (node == g.to(t) && viaTo >= 0 && gCost + viaTo < best) { best = (gCost + viaTo).toFloat(); bestEnd = node }
+            visited = popped
+            val last = lastClass(node)
             for (e in g.firstEdge(node) until g.endEdge(node)) {
-                val v = g.edgeTarget(e)
                 val u = g.edgeUseg(e)
+                if (g.roadClass(u) > last) continue
+                val v = g.edgeTarget(e)
                 val c = gCost + g.travelSeconds(u, g.lengthM(u)).toFloat() + turnPenalty(parent[node], node, v)
                 if (stamp[v] != run || c < cost[v]) {
                     stamp[v] = run
@@ -197,6 +237,14 @@ class RoutePlanner(private val g: RoutingGraph) {
             cos > -0.5f -> 4f  // up to ~120°: an ordinary turn
             else -> 12f        // sharper
         }
+    }
+
+    private companion object {
+        const val SIDE_STREETS_M = 6_000.0
+        const val LOCAL_ROADS_M = 30_000.0
+        // Road classes as in tools/map/build_routing_graph.py: 10 = unclassified, 7 = secondary link.
+        const val LAST_LOCAL_CLASS = 10
+        const val LAST_MAIN_CLASS = 7
     }
 
     // Longitude degrees shrink with latitude (Egypt: ~cos 27°); good enough for angles.
