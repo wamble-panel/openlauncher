@@ -127,6 +127,22 @@ object CarCore {
         }.getOrDefault(false)
     }
 
+    private var bytesMethod: java.lang.reflect.Method? = null
+
+    /** Sends a frame with data to the CAN box, as the vendor's car settings app does. */
+    fun canBoxWrite(id: Int, data: ByteArray): Boolean {
+        val util = tw ?: return false
+        return runCatching {
+            val int = Int::class.javaPrimitiveType
+            val m = bytesMethod ?: util.javaClass.methods.first {
+                val p = it.parameterTypes
+                it.name == "write" && p.size == 4 && p.take(3).all { t -> t == int } && p[3].isAssignableFrom(ByteArray::class.java)
+            }.also { bytesMethod = it }
+            m.invoke(util, CANBOX, id, data.size, data)
+            true
+        }.getOrElse { e -> TwBridge.log("CAN box write failed: $e"); false }
+    }
+
     // Radio straight to the MCU, without opening the vendor radio app.
     private const val SOURCE_REQUEST = 40465 // 0x9E11
     private const val RADIO_SOURCE = 1
@@ -192,6 +208,7 @@ object CarCore {
         // same frame numbers mean something else, and the Car Info Service has its data.
         if (id == 0x24) { if (!CarProfile.raiseDoors) return } else if (!CarProfile.gmFrames) return
         when (id) {
+            CarSettingsModel.VALUES_A, CarSettingsModel.VALUES_B, CarSettingsModel.SUPPORTED -> CarSettings.onFrame(id, b)
             0x4A -> when (u(b, 0)) {
                 1 -> if (b.size >= 6) {
                     val kpa = (2..5).map { i -> u(b, i) * 4 }

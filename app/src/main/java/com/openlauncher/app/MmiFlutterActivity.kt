@@ -196,6 +196,9 @@ class MmiFlutterActivity : FlutterActivity() {
                     "source" -> { car.source(arg<String>("key") ?: ""); result.success(null) }
                     "btGet" -> result.success(car.bt())
                     "carGet" -> result.success(carInfo())
+                    "carSettingsGet" -> result.success(com.openlauncher.app.util.CarSettings.get())
+                    "carSettingsSet" -> result.success(com.openlauncher.app.util.CarSettings.set(arg<String>("key") ?: "", (arg<Number>("value") ?: -1).toInt()))
+                    "carPanelKey" -> result.success(com.openlauncher.app.util.CarSettings.panelKey(arg<String>("key") ?: ""))
                     "updateGet" -> result.success(UpdateFlow.state(this))
                     // Developer page: PIN and the vendor car list (read only).
                     "devPin" -> {

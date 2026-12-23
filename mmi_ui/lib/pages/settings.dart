@@ -190,6 +190,7 @@ class _CategoryPageState extends State<CategoryPage> with Live<CategoryPage>, Se
             ),
             const SizedBox(height: 10),
           ],
+          open('Car settings', 'carsettings', icon: MibIcons.lock, sub: 'door locking, lights, wipers; original Opel display'),
           open('Car buttons', 'carkeys', icon: MibIcons.tune, sub: 'give unknown steering-wheel or dash buttons a job'),
           open('Car information', 'carinfo', icon: MibIcons.directions_car),
           open('Diagnostics', 'classic:DIAGNOSTICS', icon: MibIcons.build),

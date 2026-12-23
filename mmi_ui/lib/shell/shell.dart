@@ -14,6 +14,7 @@ import '../pages/apps.dart';
 import '../pages/bluetooth.dart';
 import '../pages/car.dart';
 import '../pages/carkeys.dart';
+import '../pages/carsettings.dart';
 import '../pages/equaliser.dart';
 import '../pages/weather.dart';
 import '../pages/help.dart';
@@ -50,6 +51,7 @@ enum MmiPage {
   system('Settings', 'System & updates', null),
   carinfo('Car', 'Car information', null),
   carkeys('Car', 'Car buttons', null),
+  carsettings('Car', 'Car settings', null),
   update('Settings', 'Software update', null),
   developer('Settings', 'Developer', null),
   carlist('Developer', 'CAN box car list', null),
@@ -497,6 +499,7 @@ class _MmiShellState extends State<MmiShell> {
       MmiPage.equaliser => const EqualiserPage(),
       MmiPage.carinfo => const CarInfoPage(),
       MmiPage.carkeys => const CarKeysPage(),
+      MmiPage.carsettings => const CarSettingsPage(),
       MmiPage.update => const UpdatePage(),
       MmiPage.developer => DeveloperPage(onOpen: _openKey),
       MmiPage.carlist => const CarListPage(),
