@@ -53,8 +53,19 @@ object UnitCommand {
         if (!Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+").matches(pkg)) null
         else if (on) "pm enable $pkg" else "pm disable-user --user 0 $pkg"
 
+    /** [homes] without MMI and Android's own stand-in: is [pkg] the only one left? */
+    fun onlySpare(pkg: String, homes: Collection<String>, own: String): Boolean =
+        homes.filter { it != own && it != "com.android.settings" }.distinct() == listOf(pkg)
+
+    /** The only other home screen. It must stay: without it nothing opens if MMI ever fails. */
+    fun isSpareHome(c: Context, pkg: String): Boolean = runCatching {
+        val home = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME)
+        onlySpare(pkg, c.packageManager.queryIntentActivities(home, 0).map { it.activityInfo.packageName }, c.packageName)
+    }.getOrDefault(true)
+
     /** Switches an app off or on; true only when Android then reports it that way. */
     suspend fun switchApp(c: Context, pkg: String, on: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!on && isSpareHome(c, pkg)) return@withContext false
         if (!canSwitchApps(c) || !send(switchCommand(pkg, on) ?: return@withContext false)) return@withContext false
         repeat(20) {
             delay(250)

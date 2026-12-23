@@ -47,7 +47,7 @@ object RootOptimize {
         step("Faster animations", "settings put global window_animation_scale 0.5; settings put global transition_animation_scale 0.5; settings put global animator_duration_scale 0.5")
         step("No idle Wi-Fi/BT scanning", "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0")
         var disabled = 0
-        for (p in SAFE_OFF) if (Root.run("pm disable-user --user 0 $p") != null) disabled++
+        for (p in SAFE_OFF) if (!UnitCommand.isSpareHome(context, p) && Root.run("pm disable-user --user 0 $p") != null) disabled++
         log += "✓ Disabled $disabled vendor app(s)"
         if (enableWifiAdb) {
             // Turn adb on over the network so a laptop can connect with no cable (adb connect <ip>:5555).

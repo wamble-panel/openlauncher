@@ -109,7 +109,9 @@ object RohmEq {
 /**
  * Hands the equaliser over to the sound chip and back. Before anything is written, the
  * chip must be a Rohm, have reported its settings, and answer when switched to its
- * hand-set curve. What it had is saved first, and written back when switched off.
+ * hand-set curve. Its levels and widths are saved first, and written back when switched off.
+ * The chip does not report the exact frequency of each band, so those come back as the middle
+ * one of the vendor app's three: a hand-set vendor curve may return slightly different.
  */
 class ChipControl(
     /** Sends one setting: index, value and, for a band, its filter. */

@@ -657,7 +657,11 @@ internal object VendorApps {
         "canSwitch" to com.openlauncher.app.util.UnitCommand.canSwitchApps(c),
         "apps" to ROWS.mapNotNull { r ->
         val info = runCatching { c.packageManager.getApplicationInfo(r.pkg, 0) }.getOrNull() ?: return@mapNotNull null
-        mapOf("pkg" to r.pkg, "name" to r.name, "status" to r.status, "note" to r.note, "enabled" to info.enabled)
+        val spare = r.status == "safe" && com.openlauncher.app.util.UnitCommand.isSpareHome(c, r.pkg)
+        mapOf(
+            "pkg" to r.pkg, "name" to r.name, "status" to if (spare) "keep" else r.status,
+            "note" to if (spare) "The only other home screen: needed if MMI ever fails" else r.note, "enabled" to info.enabled,
+        )
     })
 
     /** Android's own page for the app, where it can be disabled (and enabled again). */

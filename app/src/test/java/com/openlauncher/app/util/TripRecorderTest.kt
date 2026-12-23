@@ -48,6 +48,13 @@ class TripRecorderTest {
         assertNull(Trip.fromText("junk"))
     }
 
+    @Test fun theLastSpareHomeScreenIsKept() {
+        val own = "com.openlauncher.app"
+        assertEquals(true, UnitCommand.onlySpare("com.dofun.variety", listOf(own, "com.dofun.variety", "com.android.settings"), own))
+        assertEquals(false, UnitCommand.onlySpare("com.dofun.variety", listOf(own, "com.dofun.variety", "com.android.launcher3"), own))
+        assertEquals(false, UnitCommand.onlySpare("com.tw.video", listOf(own, "com.dofun.variety"), own))
+    }
+
     @Test fun commandsAreSafe() {
         assertEquals(0, UnitCommand.uidFrom("Name:\tcp\nUid:\t0\t0\t0\t0\n"))
         assertNull(UnitCommand.uidFrom("nothing"))
