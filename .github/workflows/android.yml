@@ -117,9 +117,12 @@ jobs:
 
       # Install this one on the car: optimised, not debuggable, much smoother.
       - name: Upload fast APK
+        # A full artifact store must never stop a build or an update.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: openlauncher-INSTALL-THIS-${{ github.sha }}
+          retention-days: 7
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
@@ -150,24 +153,33 @@ jobs:
 
       - name: Upload emulator APK
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/mbux'
+        # A full artifact store must never stop a build or an update.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: openlauncher-emulator-${{ github.sha }}
+          retention-days: 3
           path: emu/MMI-emulator.apk
           if-no-files-found: error
 
       - name: Upload debug APK
+        # A full artifact store must never stop a build or an update.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: openlauncher-debug-${{ github.sha }}
+          retention-days: 3
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
       - name: Upload test reports
         if: failure()
+        # A full artifact store must never stop a build or an update.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: test-reports-${{ github.sha }}
+          retention-days: 7
           path: app/build/reports/tests/
           if-no-files-found: ignore
 
