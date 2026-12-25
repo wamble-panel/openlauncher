@@ -125,6 +125,20 @@ object ClimateBus {
             temp(l), l == 0, l == HI, temp(r), r == 0, r == HI, bit(b, 4, 7), bit(b, 4, 6),
         )
     }
+
+    /** The same from the CAN box's own frame 0x03 (GM). It has no switch of its own: no fan is off. */
+    fun decodeGm(b: ByteArray): Air? {
+        if (b.size < 5 || u(b, 1) > 9 || u(b, 2) > 30 || u(b, 3) > 30 || b.take(5).all { it.toInt() == 0 }) return null
+        fun temp(v: Int): Float? = when (v) { 0, 30 -> null; 29 -> 16f; else -> 16.5f + v * 0.5f }
+        val airflow = when (u(b, 1)) { 1, 9 -> 7; 2, 7 -> 5; 3 -> 1; 4 -> 3; 5 -> 2; 6 -> 6; 8 -> 4; else -> 0 }
+        val fan = u(b, 0) and 7
+        val l = u(b, 2)
+        val r = u(b, 3)
+        return Air(
+            fan > 0, bit(b, 0, 6), bit(b, 0, 5), auto = false, dual = l != r, fan, airflow,
+            temp(l), l == 0, l == 30, temp(r), r == 0, r == 30, frontDefrost = false, rearDefrost = bit(b, 0, 4),
+        )
+    }
 }
 
 /** The car's own speed with the time it came, for the map: many times a second and without satellites. */

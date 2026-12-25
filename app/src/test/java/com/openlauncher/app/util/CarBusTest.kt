@@ -70,4 +70,19 @@ class CarBusTest {
         assertNull(ClimateBus.decode(b(0, 0, 0, 0, 0)))
         assertNull(ClimateBus.decode(b(0x80, 1)))
     }
+
+    @Test fun climateOfTheCanBox() {
+        val a = ClimateBus.decodeGm(b(0x53, 4, 11, 29, 0))!!
+        assertTrue(a.on && a.ac && a.rearDefrost && a.dual)
+        assertFalse(a.recirculation || a.frontDefrost)
+        assertEquals(3, a.fan)
+        assertEquals(3, a.airflow)
+        assertEquals(22f, a.left!!, 0f)
+        assertEquals(16f, a.right!!, 0f)
+        assertEquals(17f, ClimateBus.decodeGm(b(1, 5, 1, 28, 0))!!.left!!, 0f)
+        assertEquals(30.5f, ClimateBus.decodeGm(b(1, 5, 1, 28, 0))!!.right!!, 0f)
+        assertTrue(ClimateBus.decodeGm(b(1, 5, 0, 30, 0))!!.let { it.leftLo && it.rightHi })
+        assertNull(ClimateBus.decodeGm(b(1, 40, 5, 5, 0)))
+        assertNull(ClimateBus.decodeGm(b(0, 0, 0, 0, 0)))
+    }
 }

@@ -107,7 +107,7 @@ class MmiVideoActivity : ComponentActivity() {
     /** The car's own speed first, the satellites' otherwise. */
     private fun speed(): Int? {
         val gps = CarLocation.get(this).location.value?.speedMps?.let { (it * 3.6f).toInt() }
-        val car = CarInfoLink.info.value.speedKmh ?: CarCore.data.value.speedKmh
+        val car = CarInfoLink.info.value.speedKmh
         return if (car == null) gps else maxOf(car, gps ?: 0)
     }
 

@@ -30,7 +30,6 @@ object CarCore {
         /** Nearest obstacle in cm, rear and front (null = none). */
         val rearCm: Int? = null,
         val frontCm: Int? = null,
-        val speedKmh: Int? = null,
     )
 
     private const val KEY = 513
@@ -283,7 +282,7 @@ object CarCore {
             RADIO_TEXT -> (m.obj as? String)?.trim()?.let { t -> _radio.value = _radio.value.copy(text = t.takeIf { it.isNotEmpty() }) }
             RADIO_RDS -> _radio.value = _radio.value.copy(pty = m.arg2 and 0xFF)
             RADIO_CMD -> radioCommand(m.arg1)
-            ClimateBus.STATE -> if (b != null) Climate.onCar(b)
+            ClimateBus.STATE -> if (b != null) ClimateBus.decode(b)?.let { Climate.plainForm = true; Climate.onCar(it) }
             in CarBus.IDS -> info(m, b)
             REVERSE -> TwBridge.onReverseFromCore(m.arg1 != 0)
         }
@@ -306,7 +305,7 @@ object CarCore {
                 }
                 2 -> if (b.size >= 5) {
                     val range = be16(b, 1)
-                    update { it.copy(rangeKm = range.takeIf { r -> r != 0xFFFF && r != 255 }, avgConsumption = be16(b, 3) * 0.1f) }
+                    update { it.copy(rangeKm = range.takeIf { r -> r != 0xFFFF && r != 255 }, avgConsumption = be16(b, 3).takeIf { a -> a != 255 && a != 0xFFFF }?.times(0.1f)) }
                     CarWarnings.reading(WarningRules.Kind.RANGE, _data.value.rangeKm?.toFloat())
                 }
                 4 -> if (b.size >= 6) {
@@ -317,11 +316,13 @@ object CarCore {
                     CarWarnings.reading(WarningRules.Kind.BATTERY, volts)
                 }
             }
+            0x03 -> if (!Climate.plainForm) ClimateBus.decodeGm(b)?.let { Climate.onCar(it) }
             0x24 -> doors(u(b, 0))
             0x14, 0x38 -> GmDoors.decode(id, b)?.let { d -> update { it.copy(doors = CarProfile.mapDoors(d), doorsHeard = true) } }
             0x7D -> CarBus.odometer(b)?.let { km -> CarInfoLink.direct { it.copy(odometer = km.toFloat()) } }
+            // Its first byte is the trip's average speed, never the speed now.
             0x68 -> if (b.size >= 3) update {
-                it.copy(speedKmh = u(b, 0).takeIf { s -> s != 255 }, rangeKm = be16(b, 1).takeIf { r -> r != 0xFFFF } ?: it.rangeKm)
+                it.copy(rangeKm = be16(b, 1).takeIf { r -> r != 0xFFFF } ?: it.rangeKm)
             }.also { CarWarnings.reading(WarningRules.Kind.RANGE, _data.value.rangeKm?.toFloat()) }
         }
     }
@@ -348,7 +349,7 @@ object CarCore {
         fuelLogged++
         fuelLoggedAt = now
         val d = _data.value
-        TwBridge.log("FUEL rpm=${be16(b, 0)} flow=${be16(b, 2)} speed=${CarInfoLink.info.value.speedKmh ?: d.speedKmh} avg=${d.avgConsumption}")
+        TwBridge.log("FUEL rpm=${be16(b, 0)} flow=${be16(b, 2)} speed=${CarInfoLink.info.value.speedKmh} avg=${d.avgConsumption}")
     }
 
     /** Radio status (0x0401): arg1 1 = band, 2 = frequency (+ station name in obj). */

@@ -53,13 +53,15 @@ object Climate {
     fun heard(c: Context) = c.getSharedPreferences("mmi_car", Context.MODE_PRIVATE).getBoolean("climate_heard", false)
     private var carSettledAt = 0L
 
-    /** Climate straight from the car (1289). The vendor's app, while it is there, comes first. */
-    fun onCar(b: ByteArray) {
-        val a = ClimateBus.decode(b) ?: return
+    /** The unit's own climate message was heard: it knows more than the CAN box's frame. */
+    @Volatile var plainForm = false
+
+    /** Climate straight from the car. The vendor's app, while it is there, comes first. */
+    fun onCar(a: ClimateBus.Air) {
         if (!::app.isInitialized) return
         if (!heard(app)) {
             prefs().edit().putBoolean("climate_heard", true).apply()
-            TwBridge.log("Climate: the car sends it in the plain form")
+            TwBridge.log("Climate: the car itself sends it")
         }
         if (controller != null) return
         // The first one is how things stand, not a change.
