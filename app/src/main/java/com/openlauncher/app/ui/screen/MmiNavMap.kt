@@ -346,6 +346,11 @@ private fun SpeedCard(nav: NavState, metric: Boolean, modifier: Modifier) {
             Text(if (metric) "km/h" else "mph", color = if (nav.overspeed) Color.White else Soft, fontFamily = MmiFont, fontSize = 16.sp, lineHeight = 18.sp)
         }
         if (nav.speedLimit > 0) SpeedLimitSign((nav.speedLimit / k).roundToInt(), Modifier.size(66.dp))
+        // Only a quiet sign: the ministry says which roads have radars, not where on them.
+        if (nav.radarRoad) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            MmiLineIcon(MmiLine.CAMERA, Color(0xFFFFB74D), Modifier.size(34.dp))
+            Text("Radar road", color = if (nav.overspeed) Color.White else Soft, fontFamily = MmiFont, fontSize = 16.sp, lineHeight = 18.sp, maxLines = 1)
+        }
     }
 }
 

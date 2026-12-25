@@ -48,6 +48,8 @@ data class NavState(
     val routingAvailable: Boolean = false,
     /** Name of the road the car is on. */
     val road: String = "",
+    /** The road is one of the Interior Ministry's radar roads ([RadarRoads]). */
+    val radarRoad: Boolean = false,
 )
 
 /**
@@ -93,6 +95,7 @@ object NavigationEngine {
     private val overspeedWatch = OverspeedWatch()
     private var roadShown = -1
     private var roadName = ""
+    private var radarRoad = false
     private var savedPlaceAt = 0L
     private var savedLat = Double.NaN
     private var savedLon = 0.0
@@ -402,7 +405,9 @@ object NavigationEngine {
         val limit = speedLimit(match)
         if (match != null && match.useg != roadShown) {
             roadShown = match.useg
-            roadName = graph?.names(match.useg)?.display ?: ""
+            val names = graph?.names(match.useg)
+            roadName = names?.display ?: ""
+            radarRoad = RadarRoads.has(names, lon)
         }
         val camera = if (cameraAlerts) cameraAhead(match, speedMps, now) else null
         if (overspeedWatch.update(now, speedKmh, limit) && overspeedBeep) beep()
@@ -418,7 +423,7 @@ object NavigationEngine {
             it.copy(
             next = next, following = following, distanceToNextM = distNext, remainingM = remaining,
             remainingS = remainingS, arrived = arrived, speedLimit = limit, speedKmh = speedKmh,
-            overspeed = overspeed, camera = camera, course = course, road = if (match != null) roadName else "",
+            overspeed = overspeed, camera = camera, course = course, road = if (match != null) roadName else "", radarRoad = match != null && radarRoad,
             )
         }
     }
