@@ -277,10 +277,9 @@ class MmiFlutterActivity : FlutterActivity() {
                     "optimizeUndo" -> scope.launch {
                         result.success(com.openlauncher.app.util.RootOptimize.undo(this@MmiFlutterActivity))
                     }
-                    "backupPartitions" -> scope.launch {
-                        val dir = usbBackupDir()
-                        if (dir == null) result.success(listOf("Insert a USB stick or SD card first."))
-                        else result.success(com.openlauncher.app.util.RootOptimize.backupPartitions("$dir/mmi-firmware-backup"))
+                    "firmwareBackup" -> { com.openlauncher.app.util.FirmwareBackup.start(this); result.success(null) }
+                    "firmwareBackupGet" -> com.openlauncher.app.util.FirmwareBackup.state.value.let {
+                        result.success(mapOf("running" to it.running, "text" to it.text, "done" to it.done))
                     }
                     "healthGet" -> scope.launch {
                         result.success(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { UnitHealth.get(this@MmiFlutterActivity) })
@@ -479,10 +478,6 @@ class MmiFlutterActivity : FlutterActivity() {
 
     // Android is short of memory: the screens drop their decoded pictures.
     /** First writable USB stick / SD card, for the partition backup. */
-    private fun usbBackupDir(): String? =
-        java.io.File("/mnt/media_rw").listFiles()?.firstOrNull { it.canWrite() }?.path
-            ?: java.io.File("/storage").listFiles()?.firstOrNull { it.name != "emulated" && it.name != "self" && it.canWrite() }?.path
-
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) channel?.invokeMethod("trim", null)

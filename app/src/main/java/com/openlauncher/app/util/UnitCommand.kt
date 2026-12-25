@@ -12,7 +12,7 @@ import java.io.File
  * app uses. Not known yet to accept MMI: [test] finds out by copying the runner's own
  * status page into MMI's folder, which changes nothing else and tells what rights it has.
  * Until that worked, nothing else is ever sent. The only other commands switch a vendor
- * app off or on.
+ * app off or on, and copy a partition to a USB stick ([FirmwareBackup]).
  */
 object UnitCommand {
     private const val RUN = 40730
@@ -58,6 +58,12 @@ object UnitCommand {
         if (!Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+").matches(pkg)) null
         else if (on) "pm enable $pkg" else "pm disable-user --user 0 $pkg"
 
+    /** The vendor sends file work in form 3. All three only with full rights. */
+    private fun sendFile(c: Context, command: String?) = command != null && uid(c) == 0 && send(command, 3)
+    fun copyPartition(c: Context, p: BackupPlan.Part, to: String) = sendFile(c, copyCommand(p, to))
+    fun makeFolder(c: Context, path: String) = sendFile(c, if (isOnStick("$path/")) "mkdir $path" else null)
+    fun sync(c: Context) = sendFile(c, "sync")
+
     /** [homes] without MMI and Android's own stand-in: is [pkg] the only one left? */
     fun onlySpare(pkg: String, homes: Collection<String>, own: String): Boolean =
         homes.filter { it != own && it != "com.android.settings" }.distinct() == listOf(pkg)
@@ -79,3 +85,9 @@ object UnitCommand {
         false
     }
 }
+
+private fun isOnStick(path: String) = Regex("/(storage|mnt/media_rw)/(?!emulated|self)[A-Za-z0-9-]+/[A-Za-z0-9_./-]*").matches(path) && ".." !in path
+
+/** Reads a partition into a file on a USB stick; null for anything else. */
+internal fun copyCommand(p: BackupPlan.Part, to: String): String? =
+    if (Regex("/dev/block/mmcblk0[a-z0-9]*").matches(p.device) && isOnStick(to) && to.endsWith(".img")) "dd if=${p.device} of=$to bs=1048576" else null

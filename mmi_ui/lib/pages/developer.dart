@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/widgets.dart' hide Text;
 import '../i18n.dart';
 import '../bridge.dart';
@@ -51,6 +52,35 @@ class _DevListState extends State<_DevList> with Live<_DevList>, SettingsState<_
         });
   }
 
+  // Saving the original firmware goes on when this page is left; coming back shows where it is.
+  Map<Object?, Object?>? _backup;
+  Timer? _backupTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _backupNow();
+  }
+
+  @override
+  void dispose() {
+    _backupTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _backupNow() async {
+    final b = await Bridge.call<Map<Object?, Object?>>('firmwareBackupGet');
+    if (!mounted) return;
+    setState(() => _backup = b);
+    _backupTimer?.cancel();
+    if (b?['running'] == true) _backupTimer = Timer(const Duration(seconds: 1), _backupNow);
+  }
+
+  Future<void> _saveFirmware() async {
+    await Bridge.call('firmwareBackup');
+    await _backupNow();
+  }
+
   String? _btTest;
 
   Future<void> _bluetoothTest() async {
@@ -101,7 +131,13 @@ class _DevListState extends State<_DevList> with Live<_DevList>, SettingsState<_
         icon: MibIcons.mobile,
         onTap: _bluetoothTest,
       ),
-      open('System tuning', 'tuning', MibIcons.build, 'root speed-up, firmware backup'),
+      MibRow(
+        label: 'Save original firmware',
+        sub: (_backup?['text'] as String?) ?? 'to a USB stick with 5 GB free; only reads the unit. Unit command test first',
+        icon: MibIcons.storage,
+        onTap: _backup?['running'] == true ? null : _saveFirmware,
+      ),
+      open('System tuning', 'tuning', MibIcons.build, 'root speed-up'),
       MibRow(label: 'OpenGL ES graphics', sub: 'try if pages stutter; used from the next start', trailing: MibToggle(value: b('gles'), onChanged: (x) => set('gles', x))),
       MibRow(label: 'Classic MMI', sub: 'switch back to the previous screens', trailing: MibToggle(value: false, onChanged: (_) => Bridge.call('classic'))),
       MibRow(label: 'Lock developer page', icon: MibIcons.lock, onTap: () {

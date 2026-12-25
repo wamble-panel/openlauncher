@@ -11,9 +11,10 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
 | `com.tw.music` + theme | USB music | USB page |
 | `com.tw.eq` | Equaliser for the sound chip, preset pop-ups | Software equaliser, or the sound chip itself (types 3 and 6); balance and fader read back from the chip. Type 3, the Astra's, not tried yet |
 | `com.dofun.dofunweather.main` | Weather | Weather page |
-| `com.dofun.carassistant.car` | Shows Car Info Service data | Car pages read the same service |
+| `com.dofun.carassistant.car` | Shows Car Info Service data. Also follows its own server, which can switch on sending the position and ask for photos: **switch this one off first** | Car pages read the same service |
 | `com.tw.video` + theme | USB video | `MmiVideoActivity`: USB and SD videos, picture hidden while driving |
 | `com.dofun.market` | App shop | Not needed |
+| `com.tw.core`, `com.tw.coreservice`, `com.tw.net` | **Not car links**: the vendor's cloud connection, the watchdog that restarts and updates it, and the check of paid themes | Not needed. Switch `coreservice` off before `core` |
 | `com.tw.keypad` | Teaches steering keys wired to the unit (messages 258-260, 1539, 1541) | The Astra's keys come over the CAN box; MMI maps those itself |
 
 ## Can be replaced, not built yet
@@ -29,11 +30,11 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
 
 | App | Why |
 |---|---|
-| `com.tw.service` | The heart of the unit: power on and off with the ignition, volume, sources, **the reverse camera picture**, sleep. Runs with system rights MMI cannot have as an ordinary app |
-| `com.tw.service.xt`, `com.tw.core`, `com.tw.coreservice`, `com.tw.net` | Relay, start-up and authorisation services around it |
+| `com.tw.service` | The heart of the unit: power on and off with the ignition, volume, sources, sleep, clock. Runs with system rights MMI cannot have as an ordinary app |
+| `com.tw.service.xt` | Command relay beside it |
 | `com.tw.car`, `com.tw.carchoose` | Settings for the chosen car. Always running, small. MMI reads part of the CAN box itself |
 | `com.dofun.carsetting` | Started by the car service at every boot to load the unit's settings |
-| `com.tw.reverse` | Mirror camera screens and the parking radar service; not the reverse picture |
+| `com.tw.reverse` | **Draws the reverse camera picture** (`RadarService`) and the radar pop-up. Never switch it off |
 | `com.zjinnova.zlink` | CarPlay and Android Auto. Licensed engine; cannot be rebuilt |
 | `com.dofun.variety` | Only other home screen: the way back if MMI ever fails |
 
@@ -41,7 +42,7 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
 
 - The apps are signed as part of the system, so Android's own **Disable** button is most likely greyed out.
 - The vendor apps do it with the car library's command runner, message 40730 (`pm hide <app>`), which can also mount
-  partitions, so it runs with full rights. They send it in two forms, `(3, 0, text)` and `(1, 0, text)`. MMI's
+  partitions, so it runs with full rights. They send it in two forms, `(3, 0, text)` mostly for files and `(1, 0, text)` for `pm` and the like. MMI's
   "Unit command test" tries both with a harmless command first. Not tried in the car yet.
 - MMI uses `pm disable-user`, which `pm enable` undoes.
 
@@ -67,7 +68,7 @@ For this car the service's own file also asks the CAN box (1281, id 0x90) for `4
 ## Sound chip type 3
 
 Message 257, 23 bytes: 0 = mode (0 hand-set, 1-8 presets), 6 = fader, 7 = balance (0..18), 11-22 = twelve levels
-(0..14, 7 = flat) at 60, 80, 100, 120, 500 Hz, 1, 1.5, 2, 7.5, 10, 12 and 15 kHz. Written one by one as
+(0..6, 3 = flat) at 60, 80, 100, 120, 500 Hz, 1, 1.5, 2, 7.5, 10, 12 and 15 kHz. Written one by one as
 (257, index, value). What one step is worth is not written anywhere; MMI takes 2 dB. The Astra's report in the log of
 25 Dec 2026 has this form.
 
@@ -106,3 +107,39 @@ the Bluetooth sound source; 46 tells the module whether it is the source.
 
 Safety in MMI: the switch only appears after both tests on the Developer page have worked. If the module is silent for 20
 seconds after the change (90 after a start), MMI switches the original app back on.
+
+## Radio
+
+| Command | Meaning |
+|---|---|
+| (1025, 0, 0) | Stores the strong stations in the tuner's own memory, **over what was there**; there is no "stop" command |
+| (1025, 1, 0 / 1) | Seek up / down |
+| (1025, 2, 0 / 1) | One step up / down |
+| (1025, 4, 1 / 0) | Strong stations only, on / off |
+| (1025, 5, 0-2) | FM1, FM2, AM |
+
+Status (1025, arg1 0), arg2 bits: 4 stereo, 3 strong stations only, 7 storing. 40449: 3 / 4 next / previous favourite, 9 seek
+up, 10 seek down.
+
+## Volume and sources
+
+Android's own volume is held at full; the real one is in the car's controller. 515 reports it: arg1 = level (top bit = muted),
+arg2 = highest level. (515, 1, n) sets it, (515, 255) asks. 769 reports what the speakers play: 0 Android sound (CarPlay,
+Android Auto, navigation), 1 radio, 3 USB music, 7 AUX, 8 Bluetooth, 9 USB video. An app asks for n with (40465, 192, n), **at every
+start of playing, also after a pause**, and gives it back with n + 128.
+
+## CarPlay / Android Auto (ZLink)
+
+Starting its service needs the permission `zjinnova.android.permission.ZLINK_SERVICE`. It reports on the action
+`com.zjinnova.zlink`, extras `status` and `phoneMode` (or `phoneType`):
+
+| status | Meaning |
+|---|---|
+| `CONNECTED`, `DISCONNECT` | Phone there, gone. There is no way to ask, so an app that starts later must also take sound or a call as proof |
+| `MAIN_AUDIO_START` / `STOP`, `ALT_AUDIO_START` / `STOP` | Music or call sound; guidance and assistant |
+| `PHONE_CALL_ON` / `OFF` | A call through the link |
+
+Modes: `carplay_*`, `ios_carplay`; `auto_*`; `airplay_wired` and `android_mirror_*` are mirroring, with the sound over Bluetooth.
+Wireless links **begin** with a Bluetooth connection: whoever then switches the speakers to Bluetooth silences them. Day and night
+colours (`OUT_DARK_START` / `STOP`) have to be sent at every connection. In a call the unit mutes Android's sound unless ZLink is
+chosen as the navigation app in the unit's settings; not checked in the car.

@@ -29,7 +29,7 @@ object UnitCleanup {
 
     /** Core Android and car plumbing: never touch. */
     /** Without these there is no car, no reverse picture or no CarPlay. */
-    private val KEEP_CAR = setOf("com.tw.service", "com.tw.reverse", "com.tw.car", "com.tw.core", "com.tw.coreservice", "com.zjinnova.zlink")
+    private val KEEP_CAR = setOf("com.tw.service", "com.tw.reverse", "com.tw.car", "com.zjinnova.zlink")
     private val KEEP_EXACT = setOf(
         "android", "com.android.systemui", "com.android.settings", "com.android.phone", "com.android.bluetooth",
         "com.android.shell", "com.android.packageinstaller", "com.google.android.packageinstaller",

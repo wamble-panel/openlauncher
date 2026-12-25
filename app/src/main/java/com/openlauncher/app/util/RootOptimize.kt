@@ -17,6 +17,9 @@ object RootOptimize {
     private val SAFE_OFF = listOf(
         "com.dofun.variety", "com.dofun.carassistant.car", "com.dofun.dofunweather.main",
         "com.tw.video", "com.tw.video.theme", "com.dofun.market",
+        "com.abupdate.fota_demo_iot", "com.ab2update.fota_demo_iot", "com.tw.bug.report", "com.ms.ms2160",
+        // In this order: the first restarts the second.
+        "com.tw.coreservice", "com.tw.core",
     )
 
     data class Status(val rooted: Boolean, val wifiAdbOn: Boolean, val optimized: Boolean)
@@ -42,8 +45,9 @@ object RootOptimize {
         step("MMI compiled to native code", "cmd package compile -m speed -f $MMI")
         step("MMI kept as home", "cmd package set-home-activity $MMI/.MainActivity")
         step("MMI kept awake", "dumpsys deviceidle whitelist +$MMI")
-        step("Vendor climate pop-up off", "settings put system AIR_POPUP_WINDOW 0")
-        step("Vendor door pop-up off", "settings put system SYSTEM_DOOR2 1")
+        // The vendor's pop-ups go only where MMI has shown that it gets the same news.
+        if (Climate.state.value.changedAt > 0) step("Vendor climate pop-up off", "settings put system AIR_POPUP_WINDOW 0")
+        if (CarCore.data.value.doorsHeard) step("Vendor door pop-up off", "settings put system SYSTEM_DOOR2 1")
         step("Faster animations", "settings put global window_animation_scale 0.5; settings put global transition_animation_scale 0.5; settings put global animator_duration_scale 0.5")
         step("No idle Wi-Fi/BT scanning", "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0")
         var disabled = 0
@@ -70,27 +74,6 @@ object RootOptimize {
         Root.run("cmd package compile --reset $MMI")
         context.getSharedPreferences("mmi_prefs", Context.MODE_PRIVATE).edit().putBoolean("root_optimized", false).apply()
         log += "✓ Restored vendor apps and settings ($enabled app(s)). Restart the unit."
-        log
-    }
-
-    /**
-     * Backs up the key partitions to a USB stick / SD card at [dir], for building the
-     * firmware. Root reads the raw partitions; nothing on the unit changes.
-     */
-    suspend fun backupPartitions(dir: String): List<String> = withContext(Dispatchers.IO) {
-        if (!Root.available()) return@withContext listOf("Backup needs root.")
-        val log = ArrayList<String>()
-        Root.run("mkdir -p $dir")
-        // The by-name links let us copy each partition by its name.
-        val names = Root.run("ls /dev/block/by-name")?.split(Regex("\\s+"))?.filter { it.isNotBlank() } ?: emptyList()
-        if (names.isEmpty()) return@withContext listOf("Couldn't list partitions.")
-        // Only the ones a firmware build needs (skip userdata/cache: huge and private).
-        val wanted = names.filter { it in setOf("boot", "dtbo", "vbmeta", "vbmeta_system", "vbmeta_vendor", "super", "system_tw", "misc", "env", "bootloader") }
-        for (n in wanted) {
-            val ok = Root.run("dd if=/dev/block/by-name/$n of=$dir/$n.img bs=4M") != null
-            log += (if (ok) "✓ " else "✗ ") + "$n.img"
-        }
-        log += listOf("", "Saved to $dir. Give these to the developer for the firmware.")
         log
     }
 }

@@ -488,10 +488,6 @@ class _TuningPageState extends State<TuningPage> {
         const SizedBox(height: 10),
         _Button(optimized ? 'Re-run optimize' : 'Optimize now', MibIcons.speed, busy ? null : () => _run('optimizeRun', {'wifiAdb': wifiAdb})),
         if (optimized) _Button('Undo optimize', MibIcons.restart_alt, busy ? null : () => _run('optimizeUndo')),
-        const MibCaption('Firmware backup'),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: Text('Insert a USB stick, then back up the partitions for building the firmware.', style: Mib.text(20, color: Mib.grey))),
-        const SizedBox(height: 10),
-        _Button('Back up partitions to USB', MibIcons.storage, busy ? null : () => _run('backupPartitions')),
         if (wifiOn) Padding(padding: const EdgeInsets.only(left: 10, top: 14), child: Text('Wi-Fi adb is ON. On a laptop on the same network: adb connect <unit-ip>:5555', style: Mib.text(19, color: const Color(0xFF5BD35B)))),
       ],
       if (output.isNotEmpty) ...[
