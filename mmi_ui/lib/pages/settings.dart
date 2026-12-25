@@ -307,7 +307,7 @@ class _VendorAppsPageState extends State<VendorAppsPage> with Live<VendorAppsPag
                 Text(a['enabled'] == true ? 'On' : 'Disabled', style: Mib.text(19, color: Mib.grey)),
               ]),
               const SizedBox(width: 12),
-              if (canSwitch && (a['status'] == 'safe' || a['enabled'] != true))
+              if (canSwitch && (a['status'] != 'keep' || a['enabled'] != true))
                 MibToggle(value: a['enabled'] == true, onChanged: (x) => _switch(a['pkg'], x))
               else
                 const Icon(MibIcons.chevron_right, size: 32, color: Mib.white),

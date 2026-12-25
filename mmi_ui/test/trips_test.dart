@@ -38,13 +38,16 @@ void main() {
   testWidgets('vendor app switches only after the command test, and only for replaced apps', (tester) async {
     final apps = [
       {'pkg': 'com.tw.video', 'name': 'Video', 'status': 'safe', 'note': '', 'enabled': true},
+      {'pkg': 'com.tw.radio', 'name': 'Radio', 'status': 'test', 'note': '', 'enabled': true},
       {'pkg': 'com.tw.bt', 'name': 'Bluetooth', 'status': 'keep', 'note': '', 'enabled': true},
     ];
     await show(tester, 'vendor', {'vendorGet': {'canSwitch': false, 'apps': apps}});
     expect(find.byType(MibToggle), findsNothing);
     await tester.pumpWidget(const SizedBox());
     final calls = await show(tester, 'vendor', {'vendorGet': {'canSwitch': true, 'apps': apps}});
-    await tester.tap(find.byType(MibToggle));
+    // Not for Bluetooth: that one has to stay.
+    expect(find.byType(MibToggle), findsNWidgets(2));
+    await tester.tap(find.byType(MibToggle).first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(calls.singleWhere((c) => c.method == 'vendorSwitch').arguments, {'pkg': 'com.tw.video', 'on': false});
     await tester.pumpWidget(const SizedBox());

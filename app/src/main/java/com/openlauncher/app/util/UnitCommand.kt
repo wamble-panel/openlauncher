@@ -26,23 +26,28 @@ object UnitCommand {
 
     fun uidFrom(status: String): Int? = Regex("^Uid:\\s*(\\d+)", RegexOption.MULTILINE).find(status)?.groupValues?.get(1)?.toIntOrNull()
 
-    private fun send(command: String) = CarCore.writeObject(RUN, 3, 0, command)
+    /** The vendor apps send commands in two forms (3 and 1); [test] finds out which one answers MMI. */
+    private fun send(command: String, form: Int) = CarCore.writeObject(RUN, form, 0, command)
 
     suspend fun test(c: Context): Int? = withContext(Dispatchers.IO) {
         val dir = File(Environment.getExternalStorageDirectory(), "MMI").apply { mkdirs() }
         val out = File(dir, "command-test.txt")
         var uid: Int? = null
         // The second name is the same folder, as system programs see it.
-        for (path in listOf(out.path, "/data/media/0/MMI/${out.name}")) {
+        val paths = listOf(out.path, "/data/media/0/MMI/${out.name}")
+        for ((form, path) in listOf(3, 1).flatMap { f -> paths.map { f to it } }) {
             out.delete()
-            if (!send("cp /proc/self/status $path")) break
+            if (!send("cp /proc/self/status $path", form)) break
             repeat(10) {
                 if (uid == null) {
                     delay(200)
                     uid = runCatching { uidFrom(out.readText()) }.getOrNull()
                 }
             }
-            if (uid != null) break
+            if (uid != null) {
+                prefs(c).edit().putInt("form", form).apply()
+                break
+            }
         }
         prefs(c).edit().putInt("uid", uid ?: -1).apply()
         TwBridge.log("UnitCommand: test " + (uid?.let { "works, user $it" } ?: "no answer"))
@@ -66,7 +71,7 @@ object UnitCommand {
     /** Switches an app off or on; true only when Android then reports it that way. */
     suspend fun switchApp(c: Context, pkg: String, on: Boolean): Boolean = withContext(Dispatchers.IO) {
         if (!on && isSpareHome(c, pkg)) return@withContext false
-        if (!canSwitchApps(c) || !send(switchCommand(pkg, on) ?: return@withContext false)) return@withContext false
+        if (!canSwitchApps(c) || !send(switchCommand(pkg, on) ?: return@withContext false, prefs(c).getInt("form", 3))) return@withContext false
         repeat(20) {
             delay(250)
             if (runCatching { c.packageManager.getApplicationInfo(pkg, 0).enabled }.getOrNull() == on) return@withContext true

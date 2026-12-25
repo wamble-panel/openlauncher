@@ -31,6 +31,18 @@ class KnobArbiter(private val echoMs: Long = 800) {
     }
 }
 
+/**
+ * The unit's original radio app also answers the knob, on any page and whatever is in front.
+ * Tells whether a new station came from it, so MMI can go back to the driver's station.
+ */
+object StrayStation {
+    /** A seek reports stations for this long, and those are wanted. */
+    const val SEEK_MS = 15_000L
+
+    fun undo(knobTurned: Boolean, menuInFront: Boolean, otherRadioApp: Boolean, sinceSeekMs: Long): Boolean =
+        knobTurned && menuInFront && otherRadioApp && sinceSeekMs > SEEK_MS
+}
+
 /** How many channels one knob step moves: one normally, more once a fast spin is under way. */
 class SpinGauge {
     private var lastAt: Long? = null

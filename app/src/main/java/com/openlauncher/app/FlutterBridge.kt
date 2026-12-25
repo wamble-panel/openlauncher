@@ -624,33 +624,36 @@ internal object VendorApps {
         Row("com.dofun.dofunweather.main", "Weather", "safe", "MMI Weather"),
         Row("com.tw.video", "Video", "safe", "Use any video app from Apps"),
         Row("com.dofun.market", "DoFun store", "safe", "Only after ZLink is installed and sent to the developer"),
-        Row("com.tw.radio", "Radio", "test", "MMI is the whole radio; check tuning, names and car buttons first"),
+        Row("com.tw.radio", "Radio", "test", "MMI is the whole radio. Off, it can no longer change the station with the knob"),
         Row("com.tw.radio.theme", "Radio theme", "test", "Pictures for the vendor radio; goes with it"),
         Row("com.tw.eq", "EQ", "test", "MMI equaliser and balance / fader; check the sound first"),
         Row("com.tw.music", "Music (USB)", "test", "MMI USB music replaces it; play a stick first"),
         Row("com.tw.bt", "Bluetooth", "keep", "Calls, phonebook and Bluetooth music"),
         Row("com.zjinnova.zlink", "Tlink5 (ZLink)", "keep", "CarPlay and Android Auto engine"),
-        Row("com.tw.service", "TW service", "keep", "Car link; part of the system"),
+        Row("com.tw.service", "TW service", "keep", "Car link and the reverse camera; part of the system"),
         Row("com.tw.service.xt", "XT service", "keep", "Command relay MMI uses (amplifier)"),
         Row("com.tw.core", "TW core", "keep", "Car link; part of the system"),
         Row("com.tw.coreservice", "TD service", "keep", "Car link; part of the system"),
         Row("com.tw.carinfoservice", "Car Info Service", "keep", "Speed, rpm, lights for MMI"),
         Row("com.tw.car", "Car settings (CAN)", "keep", "Decodes the Astra's CAN box"),
-        Row("com.tw.carchoose", "Car choose", "test", "Setup tool: the car choice stays saved; check car data after disabling"),
+        Row("com.tw.carchoose", "Car choose", "keep", "Holds the car choice service other apps ask"),
         Row("com.tw.keypad", "Steering wheel", "test", "Setup tool for learning keys; check the steering keys after disabling"),
-        Row("com.tw.reverse", "Reverse camera", "keep", "Camera picture when reversing"),
+        Row("com.tw.reverse", "Mirror camera (stream media)", "keep", "Also starts the parking radar; the reverse picture itself is TW service"),
         Row("com.tw.ac", "Air conditioning", "keep", "Climate pop-up and outside temperature"),
-        Row("com.dofun.carsetting", "Car settings", "test", "Setup tool; settings stay saved. Disable last, after everything else works"),
+        Row("com.dofun.carsetting", "Unit settings", "keep", "Loads the unit's settings at every start"),
         Row("com.tw.auxin", "AUX", "keep", "Needed only if you use the AUX input"),
         Row("com.tw.dvr", "Dash cam", "keep", "Needed only with a dash cam"),
         Row("com.tw.tv", "TV", "keep", "Needed only with a TV tuner"),
         Row("com.tw.rightview", "Right-side camera", "keep", "Needed only with a side camera"),
     )
 
-    /** Off only for apps MMI fully replaces; back on for any of them. */
+    /** Off only for apps MMI replaces; back on for any of them. */
     suspend fun switch(c: Context, pkg: String, on: Boolean): Boolean {
         val row = ROWS.firstOrNull { it.pkg == pkg } ?: return false
-        return (on || row.status == "safe") && com.openlauncher.app.util.UnitCommand.switchApp(c, pkg, on)
+        val done = (on || row.status != "keep") && com.openlauncher.app.util.UnitCommand.switchApp(c, pkg, on)
+        // MMI answers the car's radio buttons itself from the moment the original radio is off.
+        if (done && pkg == "com.tw.radio") com.openlauncher.app.util.CarCore.vendorRadioPresent = on
+        return done
     }
 
     fun list(c: Context): Map<String, Any?> = mapOf(

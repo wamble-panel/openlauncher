@@ -185,7 +185,7 @@ object TwBridge {
         // While the driver is dialling, the tuner still reports stations already passed:
         // taking those over would throw the dial back.
         if (!dialHold.accept(am, freq, name, now)) return
-        noteStrayStation(am, freq)
+        if (strayStation(am, freq)) return
         takeStation(am, freq, name)
     }
 
@@ -257,12 +257,24 @@ object TwBridge {
     // For mmi-twlog.txt: the station changed right after a knob turn and MMI did not ask
     // for it, so some other app on the unit is answering the knob.
     private var strayLogged = 0
-    private fun noteStrayStation(am: Boolean, freq: Float) {
+    private var seekAt = -StrayStation.SEEK_MS
+    private fun strayStation(am: Boolean, freq: Float): Boolean {
         val (wasAm, was) = radioLast()
-        if (wasAm == am && kotlin.math.abs(was - freq) < 0.05f) return
-        if (CarCore.knobEcho() && strayLogged++ < 20) {
-            log("KNOB station moved $was -> $freq, not by MMI (vendor radio enabled: ${CarCore.vendorRadioPresent})")
+        if (wasAm == am && kotlin.math.abs(was - freq) < 0.05f) return false
+        val turned = CarCore.knobEcho()
+        val undo = StrayStation.undo(
+            knobTurned = turned, menuInFront = CarCore.screensInFront && !KnobTarget.radio,
+            otherRadioApp = CarCore.vendorRadioPresent, sinceSeekMs = android.os.SystemClock.elapsedRealtime() - seekAt,
+        )
+        if (turned && strayLogged++ < 20) {
+            log("KNOB station moved $was -> $freq, not by MMI (vendor radio enabled: ${CarCore.vendorRadioPresent}, put back: $undo)")
         }
+        // Only the tuner is set back: whatever is playing (phone, USB) stays the source.
+        if (undo) {
+            aim(wasAm, was)
+            CarCore.radioTune(wasAm, was)
+        }
+        return undo
     }
 
     fun radioResume() = radioLast().let { (am, f) -> radioTune(am, f) }
@@ -272,6 +284,7 @@ object TwBridge {
     fun radioSeek(up: Boolean) {
         main.removeCallbacks(dialSend)
         dialHold.clear()
+        seekAt = android.os.SystemClock.elapsedRealtime()
         if (!(CarCore.active.value && CarCore.radioSeek(up))) {
             send(Intent("com.unisound.unicar.broadcast.action").putExtra("type", if (up) "next" else "prev"))
         }

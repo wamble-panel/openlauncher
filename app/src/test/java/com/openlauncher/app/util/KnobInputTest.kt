@@ -91,4 +91,14 @@ class KnobInputTest {
         h.clear()
         assertTrue(h.accept(false, 99.9f, null, 10))
     }
+
+    @Test fun `only the original radio's answer to the knob is undone`() {
+        fun undo(turned: Boolean = true, menu: Boolean = true, other: Boolean = true, seek: Long = 60_000) =
+            StrayStation.undo(turned, menu, other, seek)
+        assertTrue(undo())
+        assertFalse(undo(turned = false)) // a steering-wheel button
+        assertFalse(undo(menu = false))   // the Radio page, or another app in front
+        assertFalse(undo(other = false))
+        assertFalse(undo(seek = 2_000))   // the driver's own seek still running
+    }
 }
