@@ -81,8 +81,9 @@ object AirPlayLink {
             }, "com.openlauncher.airplay.ASK_DRIVING")
             // Moving: the car's speed (CAN box) or GPS, above walking pace.
             scope.launch {
-                combine(CarInfoLink.info, CarLocation.get(app).location) { car, loc ->
-                    val kmh = maxOf(car.speedKmh?.toFloat() ?: 0f, (loc?.speedMps ?: 0f) * 3.6f)
+                combine(CarInfoLink.info, CarLocation.get(app).location) { _, loc ->
+                    // The car's own speed only while it is fresh: it stops coming when no page shows it.
+                    val kmh = 3.6 * maxOf(LiveSpeed.mps() ?: 0.0, loc?.speedMps?.toDouble() ?: 0.0)
                     kmh >= 8f
                 }.distinctUntilChanged().collect {
                     driving = it
