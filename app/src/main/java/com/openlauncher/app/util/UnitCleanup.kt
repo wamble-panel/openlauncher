@@ -28,6 +28,8 @@ data class UnitApp(
 object UnitCleanup {
 
     /** Core Android and car plumbing: never touch. */
+    /** Without these there is no car, no reverse picture or no CarPlay. */
+    private val KEEP_CAR = setOf("com.tw.service", "com.tw.reverse", "com.tw.car", "com.tw.core", "com.tw.coreservice", "com.zjinnova.zlink")
     private val KEEP_EXACT = setOf(
         "android", "com.android.systemui", "com.android.settings", "com.android.phone", "com.android.bluetooth",
         "com.android.shell", "com.android.packageinstaller", "com.google.android.packageinstaller",
@@ -76,6 +78,7 @@ object UnitCleanup {
         val l = label.lowercase()
         fun any(words: List<String>) = words.firstOrNull { it in p || it in l }
         if (pkg == own) return Verdict.KEEP to "MMI itself"
+        if (pkg in KEEP_CAR) return Verdict.KEEP to "The car or CarPlay needs it"
         if (pkg in KEEP_EXACT || KEEP_PREFIX.any { p.startsWith(it) }) return Verdict.KEEP to "Core Android"
         // Car hardware wins over "launcher"/"player" etc. (e.g. "bt music player", "radio launcher").
         any(CAR_HARDWARE_WORDS)?.let { return Verdict.KEEP to "Car hardware ($it)" }

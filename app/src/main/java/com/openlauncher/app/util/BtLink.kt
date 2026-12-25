@@ -184,6 +184,11 @@ object BtLink {
         // While only testing, nothing is sent or shown: the original app is still in charge.
         if (!active) return
         out.forEach(::act)
+        // The wheel's phone buttons with the phone on CarPlay / Android Auto and not on Bluetooth: as com.tw.bt does.
+        if (m.what == BtModel.KEY && !model.connected && PhoneLink.status.value.connected) when (m.arg2) {
+            BtModel.KEY_PHONE -> PhoneLink.function(app, if (m.arg1 == 1) PhoneLink.ANSWER else PhoneLink.HANG_UP)
+            BtModel.KEY_HANG_UP -> if (m.arg1 == 1) PhoneLink.function(app, PhoneLink.HANG_UP)
+        }
         when (m.what) {
             BtModel.CONTACT -> { main.removeCallbacks(download); main.removeCallbacks(askLists); main.postDelayed(askLists, 3000) }
             BtModel.CALL_LIST, BtModel.CALL_LIST_NEW -> main.removeCallbacks(askNewLists)

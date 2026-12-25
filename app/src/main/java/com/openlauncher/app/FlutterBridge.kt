@@ -107,7 +107,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
         val cr = ctx.contentResolver
         runCatching {
             Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (v * 255).roundToInt().coerceIn(5, 255))
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (v * 255).roundToInt().coerceIn(30, 255))
         }
     }
 
@@ -122,6 +122,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
             "settings" -> Intent(Settings.ACTION_SETTINGS)
             // The vendor's own settings (its Factory tab asks for the vendor password as usual).
             "vendorSettings" -> ctx.packageManager.getLaunchIntentForPackage("com.dofun.carsetting") ?: Intent(Settings.ACTION_SETTINGS)
+            "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
             "write_settings" -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}"))
             else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
         }
@@ -309,6 +310,9 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
 
     fun callState(): Map<String, Any?> {
         val c = TwBridge.call.value
+        // A call through CarPlay / Android Auto: ZLink says that there is one, not with whom.
+        if (com.openlauncher.app.util.PhoneLink.ownsCall())
+            return mapOf("state" to "active", "name" to com.openlauncher.app.util.PhoneLink.status.value.label, "number" to null, "since" to 0L)
         val state = when (c.state) {
             TwBridge.CallState.INCOMING -> "incoming"
             TwBridge.CallState.OUTGOING -> "outgoing"
@@ -335,6 +339,15 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
         }
         val np = MediaListenerService.nowPlaying.value
         val bt = TwBridge.btTrack.value
+        // The phone's music through CarPlay / Android Auto. ZLink names no song; if it has an
+        // Android media session of its own, that one is shown below instead.
+        val link = com.openlauncher.app.util.PhoneLink
+        if (link.status.value.audio && np?.isPlaying != true) {
+            return mapOf(
+                "title" to link.status.value.label, "artist" to "Music from your phone", "album" to "", "playing" to true,
+                "pos" to 0, "dur" to 0, "source" to link.status.value.label, "artId" to null,
+            )
+        }
         if (np == null && bt != null) {
             return mapOf(
                 "title" to bt.title, "artist" to bt.artist, "album" to "", "playing" to bt.playing,
@@ -378,6 +391,15 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
                 "next" -> usb.skip(1)
                 "prev" -> usb.skip(-1)
                 "seek" -> usb.seek(ms)
+            }
+            return
+        }
+        val link = com.openlauncher.app.util.PhoneLink
+        if (link.status.value.audio && MediaListenerService.nowPlaying.value?.isPlaying != true) {
+            when (cmd) {
+                "toggle" -> link.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                "next" -> link.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
+                "prev" -> link.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             }
             return
         }
@@ -652,7 +674,7 @@ internal object VendorApps {
 
     private val ROWS = listOf(
         Row("com.dofun.variety", "Vendor home screen", "safe", "MMI is the home screen"),
-        Row("com.dofun.carassistant.car", "CarMate", "safe", "MMI Car information reads the same service"),
+        Row("com.dofun.carassistant.car", "CarMate", "safe", "Switch off first: its server can turn on sending the car's position"),
         Row("com.dofun.dofunweather.main", "Weather", "safe", "MMI Weather"),
         Row("com.tw.video", "Video", "test", "MMI plays videos from USB (Media, Source); play one first"),
         Row("com.dofun.market", "DoFun store", "safe", "Only after ZLink is installed and sent to the developer"),
@@ -662,7 +684,8 @@ internal object VendorApps {
         Row("com.tw.music", "Music (USB)", "test", "MMI USB music replaces it; play a stick first"),
         Row("com.tw.bt", "Bluetooth", "keep", "Calls, phonebook, music. MMI can do it: run the Bluetooth test first"),
         Row("com.zjinnova.zlink", "Tlink5 (ZLink)", "keep", "CarPlay and Android Auto engine"),
-        Row("com.tw.service", "TW service", "keep", "Car link and the reverse camera; part of the system"),
+        Row("com.tw.service", "TW service", "keep", "Power, sleep and sound source of the unit; never switch off"),
+        Row("com.tw.reverse", "Reverse camera", "keep", "Draws the reverse camera picture; never switch off"),
         Row("com.tw.service.xt", "XT service", "keep", "Command relay MMI uses (amplifier)"),
         Row("com.tw.core", "TW core", "keep", "Car link; part of the system"),
         Row("com.tw.coreservice", "TD service", "keep", "Car link; part of the system"),
@@ -670,7 +693,6 @@ internal object VendorApps {
         Row("com.tw.car", "Car settings (CAN)", "keep", "Decodes the Astra's CAN box"),
         Row("com.tw.carchoose", "Car choose", "keep", "Holds the car choice service other apps ask"),
         Row("com.tw.keypad", "Steering wheel", "test", "Setup tool for learning keys; check the steering keys after disabling"),
-        Row("com.tw.reverse", "Mirror camera (stream media)", "keep", "Also starts the parking radar; the reverse picture itself is TW service"),
         Row("com.tw.ac", "Air conditioning", "keep", "Climate pop-up. MMI can do it only if this car sends climate in the plain form"),
         Row("com.dofun.carsetting", "Unit settings", "keep", "Loads the unit's settings at every start"),
         Row("com.tw.auxin", "AUX", "test", "MMI switches the AUX sound itself; a picture on the AUX input is lost"),

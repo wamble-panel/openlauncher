@@ -135,6 +135,8 @@ class MmiVideoActivity : ComponentActivity() {
         if (audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_FAILED) return
         UsbMusic.pause()
         CarCore.setAux(false)
+        // The speakers to the film, as the original player asks at every start.
+        CarCore.write(40465, 192, 9)
         view?.start()
         playing = true
     }

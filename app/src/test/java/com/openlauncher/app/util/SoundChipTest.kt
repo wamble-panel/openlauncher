@@ -108,10 +108,10 @@ class SoundChipTest {
         r.sent.clear()
         r.c.onState(astra)
         assertTrue(r.c.on)
-        assertTrue(r.sent.all { it.third == null && (it.first == 0 || it.first in 11..22) && it.second in 0..14 })
-        assertEquals(13, r.sent.first { it.first == 11 }.second)
-        assertEquals(7, r.sent.first { it.first == 16 }.second)
-        assertEquals(5, r.sent.first { it.first == 22 }.second)
+        assertTrue(r.sent.all { it.third == null && (it.first == 0 || it.first in 11..22) && it.second in 0..6 })
+        assertEquals(6, r.sent.first { it.first == 11 }.second)
+        assertEquals(3, r.sent.first { it.first == 16 }.second)
+        assertEquals(1, r.sent.first { it.first == 22 }.second)
         r.sent.clear()
         r.c.disable()
         assertEquals((11..22).map { it to astra[it].toInt() } + (0 to 0), r.sent.map { it.first to it.second })
@@ -119,7 +119,7 @@ class SoundChipTest {
 
     @Test fun twelveBandChipIsLeftAloneWhenTheReportLooksOdd() {
         val r = Rig(); r.c.type = 3
-        r.c.onState(astra.copyOf(12)); r.c.onState(astra.copyOf().also { it[15] = 40 })
+        r.c.onState(astra.copyOf(12)); r.c.onState(astra.copyOf().also { it[15] = 40 }); r.c.onState(astra.copyOf().also { it[15] = 7 })
         assertFalse(r.c.enable())
         assertTrue(r.sent.isEmpty())
     }

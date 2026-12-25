@@ -176,6 +176,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         com.openlauncher.app.util.CarCore.screensInFront = true
+        com.openlauncher.app.util.PhoneLink.onMmiShown()
         vm.refreshMedia()
         // Back from the reverse camera (or another app that took the audio): if music
         // was playing when MMI went to the background, carry on playing.

@@ -43,19 +43,18 @@ interface ChipModel {
 }
 
 /**
- * Sound chip type 3, the one in the Astra's unit: twelve levels at index 11-22 (0..14,
- * 7 = flat), no filter numbers. Mode 0 plays them, modes 1-8 are the vendor's presets.
+ * Sound chip type 3, the one in the Astra's unit: twelve levels at index 11-22 (0..6,
+ * 3 = flat), no filter numbers. Mode 0 plays them, modes 1-8 are the vendor's presets.
  * What one step is worth is not written anywhere; 2 dB is usual for this family of chips.
  */
 object TwelveBandEq : ChipModel {
     const val TYPE = 3
     const val BANDS = 12
-    const val FLAT = 7
+    const val FLAT = 3
     const val STEP_DB = 2f
     private const val FIRST = 11
-    /** The vendor's own presets never go further than this. */
-    private const val MAX_UP = 6
-    private const val MAX_DOWN = 6
+    /** As far as the vendor's own sliders go. */
+    private const val MAX = 3
     val CENTRES = intArrayOf(60, 80, 100, 120, 500, 1000, 1500, 2000, 7500, 10000, 12000, 15000)
 
     class State(b: ByteArray) : ChipState(b) {
@@ -65,10 +64,10 @@ object TwelveBandEq : ChipModel {
 
     override val customMode = 0
     override fun parse(b: ByteArray): State? = b.takeIf {
-        it.size >= 23 && it[0] in 0..8 && it[6] in 0..18 && it[7] in 0..18 && (11..22).all { i -> it[i] in 0..14 }
+        it.size >= 23 && it[0] in 0..8 && it[6] in 0..18 && it[7] in 0..18 && (11..22).all { i -> it[i] in 0..6 }
     }?.let { State(it.copyOf(23)) }
     override fun levels(g: FloatArray, now: ChipState) =
-        IntArray(BANDS) { (RohmEq.curveAt(g, CENTRES[it].toDouble()) / STEP_DB).roundToInt().coerceIn(-MAX_DOWN, MAX_UP) }
+        IntArray(BANDS) { (RohmEq.curveAt(g, CENTRES[it].toDouble()) / STEP_DB).roundToInt().coerceIn(-MAX, MAX) }
     override fun band(b: Int, level: Int, now: ChipState, first: Boolean) = listOf(ChipWrite(FIRST + b, FLAT + level))
     override fun back(old: ChipState, now: ChipState) = (0 until BANDS).map { ChipWrite(FIRST + it, (old as State).level(it)) }
 }

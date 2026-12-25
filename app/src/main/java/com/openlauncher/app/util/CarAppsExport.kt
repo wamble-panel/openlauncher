@@ -178,25 +178,7 @@ object CarAppsExport {
         // The car library's native side, if readable.
         nativeLibs().filter { it.name.contains("twutil", ignoreCase = true) || it.name.startsWith("libtw") }
             .forEach { files += "lib/${it.parentFile?.name}/${it.name}" to it }
-        // ZLink's saved CarPlay / Android Auto pairings and settings. Its APK is already
-        // among the apps; its data lives in /data/data, so only a rooted unit can add it.
-        packZLinkData(context)?.let { files += "zlink/zlink-data.tar" to it }
         return files.distinctBy { it.first }.flatMap { (path, file) -> pieces(path, file, firmware) }
-    }
-
-    /**
-     * ZLink's own saved data (/data/data/com.zjinnova.zlink): CarPlay / Android Auto
-     * pairings and settings, tarred into the cache for the export. Only root can read
-     * /data/data, so this is null on a non-rooted unit (the APK still goes in the export).
-     */
-    private fun packZLinkData(context: Context): File? {
-        if (!Root.available()) return null
-        val tar = File(context.cacheDir, "zlink-data.tar")
-        val ok = Root.run(
-            "tar -cf '${tar.absolutePath}' -C /data/data ${PhoneLink.PKG} 2>/dev/null; chmod 644 '${tar.absolutePath}'",
-            requireSuccess = false,
-        ) != null
-        return if (ok && tar.isFile && tar.length() > 0) tar else { tar.delete(); null }
     }
 
     /**

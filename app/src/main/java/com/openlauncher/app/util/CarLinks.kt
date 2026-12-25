@@ -55,7 +55,8 @@ object CarInfoLink {
                     60 -> data.readInt().let { v -> set { it.copy(steering = v) } }
                     // Items for this car (CarServiceTheme): odometer, range, average and
                     // instant fuel use, tyre pressures. -1 means not reported.
-                    4, 64 -> data.readFloat().takeIf { it >= 0 }.let { v -> set { it.copy(odometer = v) } }
+                    // (64 is the reading when the service started, sent right after 4: not the total now.)
+                    4 -> data.readFloat().takeIf { it >= 0 }.let { v -> set { it.copy(odometer = v) } }
                     5 -> data.readFloat().takeIf { it >= 0 }.let { v ->
                         set { it.copy(range = v) }
                         if (CarCore.data.value.rangeKm == null) CarWarnings.reading(WarningRules.Kind.RANGE, v)
@@ -261,119 +262,139 @@ object Amplifier {
 
 /**
  * The unit's CarPlay / Android Auto engine (ZLink / Tlink5), driven the way the vendor
- * apps drive it (protocol notes, section 29): started at power-on, opened straight on
- * CarPlay or Android Auto, given the call and voice keys, and listened to for its
- * connection state. Its own home is never shown. It always runs full screen (its screens
- * cannot be resized), so Home brings MMI back while it stays connected.
+ * apps drive it: started at power-on, given the call, voice and music keys, and listened to
+ * for its connection state. It always runs full screen (its screens cannot be resized), so
+ * Home brings MMI back while it stays connected.
  */
 object PhoneLink {
     const val PKG = "com.zjinnova.zlink"
-    private const val LAUNCHER = "com.zjinnova.android.zlink.features.launcher"
+    private const val CODE = "com.zjinnova.android.zlink.features"
 
-    /**
-     * [heard]: ZLink has said something since MMI started. Until then nobody knows whether a
-     * phone is connected (it may have been before MMI started), so the page must still open it.
-     */
-    data class Status(val connected: Boolean = false, val mode: String? = null, val inCall: Boolean = false, val heard: Boolean = false)
-
-    private val _status = MutableStateFlow(Status())
-    val status: StateFlow<Status> = _status
-    private var app: Context? = null
+    private val _status = MutableStateFlow(PhoneLinkState())
+    val status: StateFlow<PhoneLinkState> = _status
+    private lateinit var app: Context
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val rule = AutoOpenRule()
+    /** ZLink's screen was opened and MMI has not been in front since. */
+    private var inFront = false
+    private fun now() = android.os.SystemClock.elapsedRealtime()
+    private fun prefs() = app.getSharedPreferences("mmi_prefs", Context.MODE_PRIVATE)
 
     fun installed(c: Context) = runCatching { c.packageManager.getPackageInfo(PKG, 0); true }.getOrDefault(false)
 
-    /** Starts the background engine so a phone can connect before anything is opened. */
+    /** Listens first, then starts the background engine, so an early message is not missed. */
     fun startEngine(c: Context) {
         if (!installed(c)) return
         app = c.applicationContext
+        listen()
         runCatching {
-            c.sendBroadcast(Intent("zjinnova.intent.action.START_ZLINK_SERVICE").setPackage(PKG).addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES))
+            app.sendBroadcast(Intent("zjinnova.intent.action.START_ZLINK_SERVICE").setPackage(PKG).addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES))
         }
         runCatching {
-            c.startForegroundService(Intent().setComponent(ComponentName(PKG, "com.zjinnova.android.zlink.features.service.DaemonService")))
-        }
-        runCatching { c.sendBroadcast(Intent("com.zjinnova.zlink.action.POWER_ON")) }
-        listen(c.applicationContext)
+            app.startForegroundService(Intent("zjinnova.android.intent.action.ZLINK_SERVICE").setComponent(ComponentName(PKG, "$CODE.service.DaemonService")))
+        }.onFailure { TwBridge.log("ZLINK service start: $it") }
+        runCatching { app.sendBroadcast(Intent("com.zjinnova.zlink.action.POWER_ON").setPackage(PKG)) }
     }
 
-    // ZLink reports its state on its own action with an extra "status".
-    private var oddLogged = 0
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
-
-    /** Opens the phone's screen by itself, but never over the reverse camera: after it, if still connected. */
-    private fun openWhenSafe(c: Context, left: Int = 180) {
-        if (!_status.value.connected || left == 0) return
-        if (TwBridge.reversing.value) main.postDelayed({ openWhenSafe(c, left - 1) }, 1000) else open(c)
+    /** Opens the phone's screen by itself, but never over the reverse camera or a call: after it, if still connected. */
+    private fun openWhenSafe(left: Int = 180) {
+        if (!_status.value.connected || inFront || left == 0) return
+        if (TwBridge.reversing.value || TwBridge.call.value.state != TwBridge.CallState.NONE) main.postDelayed({ openWhenSafe(left - 1) }, 1000)
+        else open(app)
     }
 
     private var listening = false
-    private fun listen(c: Context) {
+    private val seen = HashSet<String>()
+
+    private fun listen() {
         if (listening) return
         listening = true
+        restore()
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: Context, i: Intent) {
                 val st = i.getStringExtra("status")
-                if (st == null) {
-                    // Not understood: its field names go to the log, to learn what this ZLink sends.
-                    if (oddLogged++ < 20) TwBridge.log("ZLINK other: " + runCatching { i.extras?.keySet()?.sorted()?.joinToString() }.getOrNull())
-                    return
-                }
-                val mode = i.getStringExtra("phoneMode")
-                val before = _status.value
-                _status.value = (when (st) {
-                    "CONNECTED" -> before.copy(connected = true, mode = mode ?: before.mode)
-                    "DISCONNECT" -> Status()
-                    "PHONE_CALL_ON" -> before.copy(inCall = true)
-                    "PHONE_CALL_OFF" -> before.copy(inCall = false)
-                    else -> before.copy(mode = mode ?: before.mode)
-                }).copy(heard = true)
-                TwBridge.log("ZLINK status=$st mode=$mode")
-                if (st == "CONNECTED" && !before.connected && autoOpen(ctx)) openWhenSafe(ctx.applicationContext)
+                // The first message of each kind goes to the log with all its fields, to learn what this ZLink sends.
+                if (seen.size < 40 && seen.add(st ?: "-")) TwBridge.log("ZLINK first $st: " + runCatching {
+                    i.extras?.keySet()?.sorted()?.joinToString { k -> "$k=${i.extras?.get(k)}" }
+                }.getOrNull())
+                if (st != null) onStatus(st, i.getStringExtra("phoneMode") ?: i.getStringExtra("phoneType"))
             }
         }
         runCatching {
             androidx.core.content.ContextCompat.registerReceiver(
-                c, receiver, android.content.IntentFilter().apply { addAction(PKG); addAction("com.suding.speedplay") },
+                app, receiver, android.content.IntentFilter().apply { addAction(PKG); addAction("com.suding.speedplay") },
                 androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
             )
         }
+    }
+
+    private fun onStatus(st: String, mode: String?) {
+        val before = _status.value
+        val after = before.after(st, mode)
+        _status.value = after
+        TwBridge.log("ZLINK status=$st mode=$mode")
+        if (before.connected != after.connected || before.mode != after.mode) save(after)
+        when (st) {
+            "CONNECTED" -> {
+                // Keeps the Bluetooth assistant quiet beside Siri / Google Assistant.
+                TwBridge.phoneLinked()
+                main.removeCallbacks(dayNight)
+                main.postDelayed(dayNight, 1000)
+                if (!before.connected && autoOpen(app) && rule.mayOpen(now())) openWhenSafe()
+            }
+            "DISCONNECT" -> {
+                rule.onLost(now())
+                // ZLink's own page would stay in front: back to MMI, unless the phone is there again.
+                if (inFront) main.postDelayed({ if (!_status.value.connected && inFront && !TwBridge.reversing.value) showMmi() }, 3000)
+            }
+            "MAIN_PAGE_SHOW" -> if (!CarCore.screensInFront) inFront = true
+            // Wireless CarPlay begins with a Bluetooth connection, which may have taken the speakers.
+            "MAIN_AUDIO_START" -> main.postDelayed({ if (_status.value.audio) CarCore.leaveBluetooth() }, 500)
+        }
+    }
+
+    /** MMI's own screens came to the front. */
+    fun onMmiShown() {
+        if (inFront && _status.value.connected) rule.onLeft(now())
+        inFront = false
+    }
+
+    private fun showMmi() {
+        inFront = false
+        runCatching { app.startActivity(Intent(app, com.openlauncher.app.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    /** Night or day colours on the phone's screen. The unit only says so when it changes, not when a phone connects. */
+    private val dayNight = Runnable {
+        if (!_status.value.connected) return@Runnable
+        val at = com.openlauncher.app.map.NavigationEngine.lastPlace(app) ?: doubleArrayOf(30.0444, 31.2357)
+        val night = com.openlauncher.app.map.Sun.isNight(at[0], at[1], System.currentTimeMillis())
+        val action = "com.zjinnova.zlink.action." + if (night) "OUT_DARK_START" else "OUT_DARK_STOP"
+        runCatching { app.sendBroadcast(Intent(action).setPackage(PKG)) }
+    }
+
+    // ZLink cannot be asked whether a phone is connected. After an MMI restart (an update) the
+    // last word still counts, as long as the unit has not started again since.
+    private fun boot() = android.provider.Settings.Global.getInt(app.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+    private fun save(s: PhoneLinkState) =
+        prefs().edit().putString("phonelink_last", if (s.connected) "${boot()}|${s.mode.orEmpty()}" else null).apply()
+    private fun restore() {
+        val last = prefs().getString("phonelink_last", null)?.split('|') ?: return
+        if (last.size == 2 && boot() >= 0 && last[0] == boot().toString())
+            _status.value = PhoneLinkState(connected = true, mode = last[1].takeIf { it.isNotEmpty() })
     }
 
     /** Settings › General: open CarPlay / Android Auto by itself when the phone connects. */
     fun autoOpen(c: Context) = c.getSharedPreferences("mmi_prefs", Context.MODE_PRIVATE).getBoolean("phonelink_auto", true)
     fun setAutoOpen(c: Context, on: Boolean) = c.getSharedPreferences("mmi_prefs", Context.MODE_PRIVATE).edit().putBoolean("phonelink_auto", on).apply()
 
-    private fun enabled(c: Context, cls: String): Boolean {
-        val cn = ComponentName(PKG, "$LAUNCHER.$cls")
-        return runCatching {
-            when (c.packageManager.getComponentEnabledSetting(cn)) {
-                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
-                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> c.packageManager.getActivityInfo(cn, 0).enabled
-                else -> false
-            }
-        }.getOrDefault(false)
-    }
+    /** Android lets MMI open a screen while another app is in front only with "Display over other apps". */
+    fun mayOpenOverApps(c: Context) = android.provider.Settings.canDrawOverlays(c)
 
-    /** Opens CarPlay or Android Auto directly (by the connected phone), else ZLink's start. */
+    /** Opens the phone's screen: ZLink goes on to CarPlay or Android Auto by itself. */
     fun open(c: Context): Boolean {
-        val mode = _status.value.mode.orEmpty()
-        val order = when {
-            mode.startsWith("carplay") || mode.startsWith("airplay") -> listOf("CarPlayActivity", "CarPlayAutoActivity")
-            mode.startsWith("auto") -> listOf("AutoActivity", "CarPlayAutoActivity")
-            else -> listOf("CarPlayAutoActivity", "CarPlayActivity", "AutoActivity")
-        }
-        if (_status.value.connected) {
-            for (cls in order) {
-                if (!enabled(c, cls)) continue
-                val ok = runCatching {
-                    c.startActivity(Intent().setComponent(ComponentName(PKG, "$LAUNCHER.$cls")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    true
-                }.getOrDefault(false)
-                if (ok) return true
-            }
-        }
         val i = c.packageManager.getLaunchIntentForPackage(PKG) ?: return false
-        return runCatching { c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
+        return runCatching { c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); inFront = true; true }.getOrDefault(false)
     }
 
     /** A function for the phone: 5 answer, 6 hang up / reject, 1500 voice assistant. */
@@ -390,4 +411,20 @@ object PhoneLink {
     const val ANSWER = 5
     const val HANG_UP = 6
     const val VOICE = 1500
+
+    /** The call belongs to the linked phone, not to Bluetooth: only one side may be told to answer or end it. */
+    fun ownsCall(): Boolean = _status.value.inCall && TwBridge.call.value.state == TwBridge.CallState.NONE
+
+    /** Next, previous, play / pause for the music the phone plays through ZLink. False when it has none. */
+    fun mediaKey(code: Int): Boolean {
+        val s = _status.value
+        if (!s.connected || !(s.audio || s.hadAudio)) return false
+        for (action in intArrayOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP)) runCatching {
+            app.sendBroadcast(
+                Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(ComponentName(PKG, "$CODE.broadcast.MediaButtonReceiver"))
+                    .putExtra(Intent.EXTRA_KEY_EVENT, android.view.KeyEvent(action, code)),
+            )
+        }
+        return true
+    }
 }

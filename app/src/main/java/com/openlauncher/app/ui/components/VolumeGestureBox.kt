@@ -1,7 +1,6 @@
 package com.openlauncher.app.ui.components
 
-import android.content.Context
-import android.media.AudioManager
+import com.openlauncher.app.util.CarVolume
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -24,7 +23,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /**
- * Wraps content with a right-edge vertical-drag listener that adjusts STREAM_MUSIC
+ * Wraps content with a right-edge vertical-drag listener that adjusts the volume
  * and shows an animated level overlay. Drags that start outside the edge zone are
  * ignored so children keep normal touch behavior.
  */
@@ -39,14 +38,11 @@ fun VolumeGestureBox(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val context = LocalContext.current
-    val audio = remember(context) {
-        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    }
     val density = LocalDensity.current
     val edgePx = with(density) { edgeDp.dp.toPx() }
     val stepPx = with(density) { stepDp.dp.toPx() }
 
-    var level by remember { mutableStateOf(audio.readLevel()) }
+    var level by remember { mutableStateOf(CarVolume.get(context)) }
     var visible by remember { mutableStateOf(false) }
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -80,10 +76,10 @@ fun VolumeGestureBox(
                     if (!tracking) return@detectVerticalDragGestures
                     val dy = change.position.y - lastY
                     if (abs(dy) >= stepPx) {
-                        val direction = if (dy < 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-                        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+                        val from = CarVolume.get(context)
+                        CarVolume.set(context, (from.now + if (dy < 0) 1 else -1).coerceIn(0, from.max))
                         lastY = change.position.y
-                        level = audio.readLevel()
+                        level = CarVolume.get(context)
                         visible = true
                         change.consume()
                     }
@@ -112,7 +108,7 @@ fun VolumeGestureBox(
                         verticalArrangement = Arrangement.Center,
                     ) {
                         com.openlauncher.app.ui.screen.MmiLineIcon(
-                            if (level.current == 0) com.openlauncher.app.ui.screen.MmiLine.MUTE else com.openlauncher.app.ui.screen.MmiLine.SPEAKER,
+                            if (level.now == 0) com.openlauncher.app.ui.screen.MmiLine.MUTE else com.openlauncher.app.ui.screen.MmiLine.SPEAKER,
                             ink,
                             Modifier.size(22.dp),
                         )
@@ -145,12 +141,4 @@ fun VolumeGestureBox(
     }
 }
 
-private data class VolumeLevel(val current: Int, val max: Int) {
-    val fraction: Float get() = if (max <= 0) 0f else current.toFloat() / max
-}
-
-private fun AudioManager.readLevel(): VolumeLevel {
-    val cur = getStreamVolume(AudioManager.STREAM_MUSIC)
-    val max = getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-    return VolumeLevel(cur, max)
-}
+private val CarVolume.Level.fraction: Float get() = now.toFloat() / max

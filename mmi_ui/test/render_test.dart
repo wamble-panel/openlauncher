@@ -16,7 +16,7 @@ import 'fonts.dart';
 
 final _demo = <String, Object?>{
   'phoneGet': {'connected': true, 'name': 'iPhone', 'battery': 4, 'signal': 3, 'music': 'Blinding Lights'},
-  'phoneLinkGet': {'installed': true, 'connected': true, 'mode': 'carplay_wireless', 'auto': true, 'airplay': {'installed': true, 'running': true, 'name': 'MMI'}},
+  'phoneLinkGet': {'installed': true, 'connected': true, 'kind': 'carplay', 'auto': true, 'airplay': {'installed': true, 'running': true, 'name': 'MMI'}},
   'usbGet': {
     'scanning': false, 'count': 214,
     'items': [

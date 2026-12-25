@@ -109,10 +109,10 @@ class RoadTrackerTest {
 
     @Test
     fun sunOverCairo() {
-        // 21 June 2026: noon at 10:57 UTC, about 83 degrees high; midnight dark.
-        assertEquals(83.4, Sun.elevation(30.04, 31.24, 1_782_039_420_000L), 0.6)
-        assertTrue(Sun.isNight(30.04, 31.24, 1_782_039_420_000L + 12 * 3_600_000L))
-        assertFalse(Sun.isNight(30.04, 31.24, 1_782_039_420_000L))
+        // 21 June 2026: noon at 9:57 UTC, about 83 degrees high; midnight dark.
+        assertEquals(83.4, Sun.elevation(30.04, 31.24, 1_782_035_820_000L), 0.6)
+        assertTrue(Sun.isNight(30.04, 31.24, 1_782_035_820_000L + 12 * 3_600_000L))
+        assertFalse(Sun.isNight(30.04, 31.24, 1_782_035_820_000L))
     }
 
     @Test

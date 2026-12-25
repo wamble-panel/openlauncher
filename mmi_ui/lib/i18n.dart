@@ -117,6 +117,8 @@ const _ar = <String, String>{
   'USB cable for CarPlay / Android Auto, or Bluetooth for calls and music.': 'كابل USB لـ CarPlay / Android Auto، أو البلوتوث للمكالمات والموسيقى.',
   'Calls': 'المكالمات', 'Phone music': 'موسيقى الهاتف', 'Other phone': 'هاتف آخر', 'Connect a phone': 'توصيل هاتف',
   'Open CarPlay / Android Auto when the phone connects': 'فتح CarPlay / Android Auto عند اتصال الهاتف',
+  'Talk to Siri or Google Assistant': 'تحدث إلى Siri أو مساعد Google', 'Allow opening over other apps': 'السماح بالفتح فوق التطبيقات الأخرى',
+  'Music from your phone': 'موسيقى من هاتفك', 'Phone screen': 'شاشة الهاتف',
   'Tap to open': 'اضغط للفتح', 'Connected · tap to open': 'متصل · اضغط للفتح', 'Not connected': 'غير متصل', 'Signal': 'الإشارة', 'Battery': 'البطارية',
   'Apple CarPlay · USB': 'Apple CarPlay · USB', 'Apple CarPlay · wireless': 'Apple CarPlay · لاسلكي',
   'Android Auto · USB': 'Android Auto · USB', 'Android Auto · wireless': 'Android Auto · لاسلكي',

@@ -18,6 +18,8 @@ class CarApp : Application() {
         // car messages from the start.
         RoadMemory.init(this)
         com.openlauncher.app.util.TwBridge.init(this)
+        // CarPlay / Android Auto: listening from the first moment, so a phone can connect at once.
+        com.openlauncher.app.util.PhoneLink.startEngine(this)
         com.openlauncher.app.util.CarProfile.init(this)
         // Which unit this is and what it can do: in the background, from the last check.
         com.openlauncher.app.util.UnitProfile.start(this)
@@ -38,14 +40,13 @@ class CarApp : Application() {
             com.openlauncher.app.util.SoundChip.init(this)
             com.openlauncher.app.util.TripLog.start(this)
             com.openlauncher.app.util.CarCore.vendorRadioPresent = vendorEnabled("com.tw.radio")
-            // Car Info Service (speed, rpm, lights…), the vendor command relay (amplifier)
-            // and the CarPlay / Android Auto engine, so a phone can connect at once.
+            // Car Info Service (speed, rpm, lights…) and the vendor command relay (amplifier).
             com.openlauncher.app.util.CarInfoLink.start(this)
             com.openlauncher.app.util.UsbMusic.init(this)
             com.openlauncher.app.util.VendorCommand.start(this)
-            com.openlauncher.app.util.PhoneLink.startEngine(this)
-            // MMI AirPlay (iPhone screen and music over Wi-Fi), when installed.
-            com.openlauncher.app.util.AirPlayLink.start(this)
+            // MMI AirPlay (iPhone screen and music over Wi-Fi), when installed. Later than
+            // CarPlay: both announce themselves to the iPhone on the same network.
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ com.openlauncher.app.util.AirPlayLink.start(this) }, 30_000)
             // New MMI: start its screens in the background so they open instantly.
             runCatching { FlutterEngines.warm(this) }
             // Only restarts MMI for an update while the car stands still.

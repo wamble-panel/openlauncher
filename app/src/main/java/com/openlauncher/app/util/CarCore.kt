@@ -41,13 +41,16 @@ object CarCore {
     private const val REVERSE = 40732
     private const val FOREGROUND = 40448 // 0x9E00: which vendor screen is in front
     private const val SOURCE = 40465 // 0x9E11: audio source requests
+    private const val SOURCE_NOW = 769 // what the speakers play now; 8 = Bluetooth, 0 = Android
+    private const val DOORS = 1285
+    private const val VOLUME = 515
     private const val RADIO_PRESET = 1026 // 0x0402: preset entries
     private const val RADIO_RDS = 1028    // 0x0404: RDS flags, PTY
     private const val RADIO_TEXT = 1029   // 0x0405: radio text
     private const val RADIO_CMD = 40449   // 0x9E01: next / previous / seek from the car's buttons
     private val IDS = shortArrayOf(
         KEY.toShort(), RADIO.toShort(), CANBOX.toShort(), RADAR.toShort(), RADAR_SIDE.toShort(), REVERSE.toShort(),
-        FOREGROUND.toShort(), SOURCE.toShort(), 515.toShort(), 769.toShort(),
+        FOREGROUND.toShort(), SOURCE.toShort(), VOLUME.toShort(), SOURCE_NOW.toShort(),
     )
     // The radio's own messages, as the vendor radio app opens them, so MMI is the whole radio.
     private val RADIO_IDS = shortArrayOf(RADIO_PRESET.toShort(), RADIO_RDS.toShort(), RADIO_TEXT.toShort(), RADIO_CMD.toShort())
@@ -55,7 +58,7 @@ object CarCore {
     private val SOUND_IDS = shortArrayOf(SoundChip.AUDIO.toShort(), SoundChip.VERSION.toShort())
 
     // Speed, lights, battery, … and climate, as the vendor's car info and climate apps open them.
-    private val INFO_IDS = (CarBus.IDS + ClimateBus.STATE + ClimateBus.FITTED).map { it.toShort() }.toShortArray()
+    private val INFO_IDS = (CarBus.IDS + ClimateBus.STATE + ClimateBus.FITTED + DOORS).map { it.toShort() }.toShortArray()
 
     /** What the tuner reports: the real frequency, RDS name and text, seek / stereo state, its presets. */
     data class RadioState(
@@ -124,7 +127,7 @@ object CarCore {
 
     /** The values that are otherwise only sent when they change. */
     private fun askInfo() {
-        for (id in intArrayOf(CarBus.CONFIG, CarBus.LIGHTS, ClimateBus.FITTED, ClimateBus.STATE, CarBus.OUTSIDE)) write(id, 255)
+        for (id in intArrayOf(CarBus.CONFIG, CarBus.LIGHTS, ClimateBus.FITTED, ClimateBus.STATE, CarBus.OUTSIDE, DOORS, SOURCE_NOW, VOLUME)) write(id, 255)
         write(CarBus.SPEED, 0, 0)
         // Trip values and total distance from the CAN box, as the vendor's file for this car asks them.
         main.postDelayed({ if (CarProfile.gmFrames) canBoxWrite(0x90, byteArrayOf(0x4A, 0)) }, 1500)
@@ -214,7 +217,14 @@ object CarCore {
     }
     fun radioTune(am: Boolean, freq: Float): Boolean =
         if (am) write(1026, 130, freq.toInt()) else write(1026, 128, Math.round(freq * 100))
-    fun radioSeek(up: Boolean): Boolean = write(RADIO, 1, if (up) 1 else 0)
+    /** As the original radio's arrows: 0 is up, 1 is down. */
+    fun radioSeek(up: Boolean): Boolean = write(RADIO, 1, if (up) 0 else 1)
+
+    /** What the speakers play, as the car last said (-1 = not said yet). */
+    @Volatile private var source = -1
+
+    /** Gives the speakers back to Android sound (CarPlay, USB) when they are on Bluetooth. */
+    fun leaveBluetooth() { if (source == BtModel.SOURCE_BT) write(SOURCE_NOW, 192, 0) }
 
     /** The MCU's reverse attenuation: 0 = keep music while reversing, 1 = mute. */
     fun setReverseMute(mute: Boolean): Boolean = write(260, 2, if (mute) 1 else 0)
@@ -258,6 +268,9 @@ object CarCore {
             }
             SoundChip.AUDIO -> if (b != null) SoundChip.onState(b)
             SoundChip.VERSION -> if (m.arg1 == 0) (m.obj as? String)?.let { SoundChip.onVersion(it) }
+            SOURCE_NOW -> source = m.arg1
+            VOLUME -> CarVolume.heard(m.arg1, m.arg2)
+            DOORS -> if (b != null && b.isNotEmpty()) doors(u(b, 0))
             RADIO -> radio(m)
             RADIO_PRESET -> {
                 val idx = m.arg1 and 0xFF
@@ -268,7 +281,7 @@ object CarCore {
                 }
             }
             RADIO_TEXT -> (m.obj as? String)?.trim()?.let { t -> _radio.value = _radio.value.copy(text = t.takeIf { it.isNotEmpty() }) }
-            RADIO_RDS -> _radio.value = _radio.value.copy(pty = m.arg2)
+            RADIO_RDS -> _radio.value = _radio.value.copy(pty = m.arg2 and 0xFF)
             RADIO_CMD -> radioCommand(m.arg1)
             ClimateBus.STATE -> if (b != null) Climate.onCar(b)
             in CarBus.IDS -> info(m, b)
@@ -304,24 +317,25 @@ object CarCore {
                     CarWarnings.reading(WarningRules.Kind.BATTERY, volts)
                 }
             }
-            0x24 -> {
-                // Door bits: b0 bit6 FL, bit7 FR, bit4 RL, bit5 RR, bit3 trunk, bit2 hood.
-                val v = u(b, 0)
-                var doors = 0
-                if (v and 0x40 != 0) doors = doors or 1
-                if (v and 0x80 != 0) doors = doors or 2
-                if (v and 0x10 != 0) doors = doors or 4
-                if (v and 0x20 != 0) doors = doors or 8
-                if (v and 0x08 != 0) doors = doors or 16
-                if (v and 0x04 != 0) doors = doors or 32
-                update { it.copy(doors = CarProfile.mapDoors(doors), doorsHeard = true) }
-            }
+            0x24 -> doors(u(b, 0))
             0x14, 0x38 -> GmDoors.decode(id, b)?.let { d -> update { it.copy(doors = CarProfile.mapDoors(d), doorsHeard = true) } }
             0x7D -> CarBus.odometer(b)?.let { km -> CarInfoLink.direct { it.copy(odometer = km.toFloat()) } }
             0x68 -> if (b.size >= 3) update {
                 it.copy(speedKmh = u(b, 0).takeIf { s -> s != 255 }, rangeKm = be16(b, 1).takeIf { r -> r != 0xFFFF } ?: it.rangeKm)
             }.also { CarWarnings.reading(WarningRules.Kind.RANGE, _data.value.rangeKm?.toFloat()) }
         }
+    }
+
+    /** Door bits, the same in the unit's own door message and the box's: 6 FL, 7 FR, 4 RL, 5 RR, 3 boot, 2 bonnet. */
+    private fun doors(v: Int) {
+        var doors = 0
+        if (v and 0x40 != 0) doors = doors or 1
+        if (v and 0x80 != 0) doors = doors or 2
+        if (v and 0x10 != 0) doors = doors or 4
+        if (v and 0x20 != 0) doors = doors or 8
+        if (v and 0x08 != 0) doors = doors or 16
+        if (v and 0x04 != 0) doors = doors or 32
+        update { it.copy(doors = CarProfile.mapDoors(doors), doorsHeard = true) }
     }
 
     // Engine speed, then a number that looks like the fuel flow. Logged with the speed twice a
@@ -344,9 +358,9 @@ object CarCore {
     private fun radio(m: Message) {
         when (m.arg1) {
             0 -> {
-                // Status bits (as the vendor radio reads them): 7 seeking, 2 stereo, 3 local.
+                // Status bits (as the vendor radio reads them): 7 storing stations, 4 stereo, 3 local.
                 val b = m.arg2
-                _radio.value = _radio.value.copy(seeking = b and 0x80 != 0, stereo = b and 0x04 != 0, local = b and 0x08 != 0)
+                _radio.value = _radio.value.copy(seeking = b and 0x80 != 0, stereo = b and 0x10 != 0, local = b and 0x08 != 0)
             }
             1 -> {
                 am = m.arg2 == 2
@@ -362,13 +376,13 @@ object CarCore {
                 _radio.value = _radio.value.copy(am = am, freq = freq, ps = ps, text = if (changed) null else _radio.value.text)
                 TwBridge.onRadioFromCore(am, freq, ps)
             }
-            3 -> _radio.value = _radio.value.copy(pty = m.arg2)
+            3 -> _radio.value = _radio.value.copy(pty = m.arg2 and 0xFF)
         }
     }
 
     /**
      * The car's own radio buttons (sent by the car service to whoever is the radio):
-     * 3 next favourite, 4 previous favourite, 9 seek down, 10 seek up. Only answered
+     * 3 next favourite, 4 previous favourite, 9 seek up, 10 seek down. Only answered
      * when the vendor radio app is gone, so the two never both act.
      */
     private fun radioCommand(cmd: Int) {
@@ -384,8 +398,8 @@ object CarCore {
     private fun runRadioCommand(cmd: Int) {
         when (cmd) {
             3, 4 -> TwBridge.radioNextFavourite(cmd == 3)
-            9 -> TwBridge.radioSeek(false)
-            10 -> TwBridge.radioSeek(true)
+            9 -> TwBridge.radioSeek(true)
+            10 -> TwBridge.radioSeek(false)
         }
     }
 
@@ -402,10 +416,10 @@ object CarCore {
     @Volatile var vendorRadioPresent = true
 
     // More of the tuner, as the vendor radio app sends it.
-    fun radioScan(): Boolean = write(RADIO, 2, 1)     // scan the band and store the strong stations
-    fun radioStop(): Boolean = write(RADIO, 0, 0)
+    /** Scans the band and fills the tuner's own memory with the strong stations (MMI's favourites stay). */
+    fun radioScan(): Boolean = write(RADIO, 0, 0)
     fun radioSetBand(am: Boolean): Boolean = write(RADIO, 5, if (am) 2 else 0)
-    fun radioToggleLocal(): Boolean = write(RADIO, 4, 0)
+    fun radioToggleLocal(): Boolean = write(RADIO, 4, if (_radio.value.local) 0 else 1)
 
     fun doorsText(doors: Int): String? {
         if (doors == 0) return null

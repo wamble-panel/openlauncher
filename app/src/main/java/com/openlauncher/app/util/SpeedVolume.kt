@@ -1,7 +1,6 @@
 package com.openlauncher.app.util
 
 import android.content.Context
-import android.media.AudioManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,13 +47,12 @@ object SpeedVolume {
         val delta = if (boost > wanted) boost - wanted else boost.coerceAtMost(applied) - applied
         wanted = boost
         if (delta == 0) return
-        val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         runCatching {
-            val now = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val (now, max, muted) = CarVolume.get(ctx)
             // Silent by the driver's choice: stays silent.
-            if (now == 0) { applied = 0; return }
-            val to = (now + delta).coerceIn(1, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
-            if (to != now) audio.setStreamVolume(AudioManager.STREAM_MUSIC, to, 0)
+            if (now == 0 || muted) { applied = 0; return }
+            val to = (now + delta).coerceIn(1, max)
+            if (to != now) CarVolume.set(ctx, to)
             applied = if (delta > 0) applied + (to - now) else boost
         }
     }

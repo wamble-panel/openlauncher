@@ -110,6 +110,22 @@ object TwBridge {
         send(Intent(if (mmiCallBar()) "action.hicar.onconnect" else "action.hicar.ondisconnect"))
     }
 
+    /** CarPlay / Android Auto is up: the same flag stops the Bluetooth assistant from starting beside the phone's own. */
+    fun phoneLinked() { if (available) send(Intent("action.hicar.onconnect")) }
+
+    /**
+     * A phone connected over Bluetooth: its audio goes to the car, as the vendor launcher does.
+     * Wireless CarPlay and Android Auto begin the same way, and taking the speakers then would
+     * silence them: wait, and leave it when one of them has come up.
+     */
+    private val takeBluetooth = Runnable {
+        if (_phoneConnected.value == true && !PhoneLink.status.value.let { it.connected && it.heard }) acquireBluetoothAudio(play = false)
+    }
+    private fun takeBluetoothSoon() {
+        main.removeCallbacks(takeBluetooth)
+        main.postDelayed(takeBluetooth, if (PhoneLink.installed(app)) 8000 else 0)
+    }
+
     private fun prefs() = app.getSharedPreferences("mmi_car", Context.MODE_PRIVATE)
 
     /** Keep music playing (unmuted) while reversing instead of the car's automatic mute. */
@@ -121,7 +137,8 @@ object TwBridge {
     }
 
     private fun musicPlaying(): Boolean =
-        com.openlauncher.app.service.MediaListenerService.nowPlaying.value?.isPlaying == true || _btTrack.value?.playing == true
+        com.openlauncher.app.service.MediaListenerService.nowPlaying.value?.isPlaying == true || _btTrack.value?.playing == true ||
+            PhoneLink.status.value.audio
 
     private fun onReverse(on: Boolean) {
         if (on == _reversing.value) return
@@ -320,9 +337,11 @@ object TwBridge {
 
     /** Asks the vendor Bluetooth app to answer, end or place a call. */
     fun answer() {
-        if (BtLink.active) BtLink.answer() else send(Intent("action.intent.AIOS_ACCEPT"))
+        if (PhoneLink.ownsCall()) PhoneLink.function(app, PhoneLink.ANSWER)
+        else if (BtLink.active) BtLink.answer() else send(Intent("action.intent.AIOS_ACCEPT"))
     }
     fun hangUp() {
+        if (PhoneLink.ownsCall()) return PhoneLink.function(app, PhoneLink.HANG_UP)
         if (BtLink.active) BtLink.hangUp() else send(Intent("action.intent.AIOS_REJECT"))
         // The driver ended it: if the module never confirms, leave the call screen anyway.
         // (A call that really goes on brings it back with its next message.)
@@ -353,7 +372,7 @@ object TwBridge {
         when (topic) {
             BtModel.Topic.LINK -> {
                 _phoneConnected.value = m.connected
-                if (m.connected) acquireBluetoothAudio(play = false) else endCall("phone disconnected")
+                if (m.connected) takeBluetoothSoon() else endCall("phone disconnected")
                 record("BT phone ${if (m.connected) "connected" else "disconnected"}")
             }
             BtModel.Topic.PHONE -> _phone.value = Phone(m.phoneName, m.battery, m.signal)
@@ -424,8 +443,7 @@ object TwBridge {
             "com.android.bt.connected" -> {
                 val was = _phoneConnected.value
                 _phoneConnected.value = true
-                // Phone just connected: route its audio to the car, as the vendor launcher does.
-                if (was != true) acquireBluetoothAudio(play = false)
+                if (was != true) takeBluetoothSoon()
                 applyCallWindow()
                 send(Intent("com.unisound.intent.action.GET_ID3_INFO"))
                 // Ask the Bluetooth module who it is and how its battery / signal are.

@@ -152,7 +152,6 @@ class MmiFlutterActivity : FlutterActivity() {
                     "radioStep" -> { TwBridge.radioStep(arg<Boolean>("up") != false); result.success(null) }
                     "radioResume" -> { TwBridge.radioResume(); result.success(null) }
                     "radioScan" -> { result.success(com.openlauncher.app.util.CarCore.radioScan()) }
-                    "radioStop" -> { result.success(com.openlauncher.app.util.CarCore.radioStop()) }
                     "radioBand" -> {
                         val am = arg<Boolean>("am") == true
                         com.openlauncher.app.util.CarCore.radioSetBand(am)
@@ -181,12 +180,10 @@ class MmiFlutterActivity : FlutterActivity() {
                     "dial" -> { car.dial(arg<String>("number") ?: ""); result.success(null) }
                     "answer" -> {
                         TwBridge.answer()
-                        if (com.openlauncher.app.util.PhoneLink.status.value.inCall) com.openlauncher.app.util.PhoneLink.function(this, com.openlauncher.app.util.PhoneLink.ANSWER)
                         result.success(null)
                     }
                     "hangUp" -> {
                         TwBridge.hangUp()
-                        if (com.openlauncher.app.util.PhoneLink.status.value.inCall) com.openlauncher.app.util.PhoneLink.function(this, com.openlauncher.app.util.PhoneLink.HANG_UP)
                         result.success(null)
                     }
                     "mediaGet" -> result.success(car.media())
@@ -228,7 +225,8 @@ class MmiFlutterActivity : FlutterActivity() {
                         val st = com.openlauncher.app.util.PhoneLink.status.value
                         result.success(mapOf(
                             "installed" to com.openlauncher.app.util.PhoneLink.installed(this),
-                            "connected" to st.connected, "mode" to st.mode, "heard" to st.heard,
+                            "connected" to st.connected, "kind" to st.kind.name.lowercase(), "heard" to st.heard,
+                            "overApps" to com.openlauncher.app.util.PhoneLink.mayOpenOverApps(this),
                             "auto" to com.openlauncher.app.util.PhoneLink.autoOpen(this),
                             "airplay" to com.openlauncher.app.util.AirPlayLink.let { ap ->
                                 val a = ap.state.value
@@ -240,6 +238,8 @@ class MmiFlutterActivity : FlutterActivity() {
                         ))
                     }
                     "phoneLinkOpen" -> result.success(com.openlauncher.app.util.PhoneLink.open(this))
+                    // Siri or Google Assistant on the linked phone.
+                    "phoneLinkVoice" -> { com.openlauncher.app.util.PhoneLink.function(this, com.openlauncher.app.util.PhoneLink.VOICE); result.success(null) }
                     "airplayOpen" -> {
                         // The iPhone's screen, when it is mirroring or playing a video.
                         val ap = com.openlauncher.app.util.AirPlayLink
@@ -356,9 +356,9 @@ class MmiFlutterActivity : FlutterActivity() {
                 if (gapMs > 0) kotlinx.coroutines.delay(gapMs)
             }
         }
-        push("media", kotlinx.coroutines.flow.combine(com.openlauncher.app.service.MediaListenerService.nowPlaying, TwBridge.btTrack, com.openlauncher.app.util.UsbMusic.state) { a, b, u -> listOf(a?.title, a?.artist, a?.isPlaying, a?.albumArt?.generationId, b?.title, b?.playing, u.song?.id, u.playing) }, 300)
+        push("media", kotlinx.coroutines.flow.combine(com.openlauncher.app.service.MediaListenerService.nowPlaying, TwBridge.btTrack, com.openlauncher.app.util.UsbMusic.state, com.openlauncher.app.util.PhoneLink.status) { a, b, u, z -> listOf(z.audio, z.kind, a?.title, a?.artist, a?.isPlaying, a?.albumArt?.generationId, b?.title, b?.playing, u.song?.id, u.playing) }, 300)
         push("radio", kotlinx.coroutines.flow.combine(TwBridge.radio, com.openlauncher.app.util.CarCore.radio) { a, b -> a to b }, 250)
-        push("calls", TwBridge.call.map { it.state })
+        push("calls", kotlinx.coroutines.flow.combine(TwBridge.call, com.openlauncher.app.util.PhoneLink.status) { a, b -> a.state to b.inCall })
         push("phonelink", kotlinx.coroutines.flow.combine(com.openlauncher.app.util.PhoneLink.status, com.openlauncher.app.util.AirPlayLink.state) { a, b -> a to b })
         push("unit", com.openlauncher.app.util.UnitProfile.version)
         push("phone", kotlinx.coroutines.flow.combine(TwBridge.phoneConnected, TwBridge.phone) { a, b -> a to b })
@@ -465,6 +465,7 @@ class MmiFlutterActivity : FlutterActivity() {
         super.onResume()
         resumed = true
         com.openlauncher.app.util.CarCore.screensInFront = true
+        com.openlauncher.app.util.PhoneLink.onMmiShown()
         com.openlauncher.app.util.CarCore.vendorRadioPresent = (application as CarApp).vendorEnabled("com.tw.radio")
     }
 

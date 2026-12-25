@@ -41,7 +41,7 @@ void main() {
   });
 
   testWidgets('Android Auto connected: only its card is lit', (tester) async {
-    expect(await opens(tester, {'connected': true, 'heard': true, 'mode': 'auto_wired'}, 'Android Auto'), 1);
+    expect(await opens(tester, {'connected': true, 'heard': true, 'kind': 'android_auto'}, 'Android Auto'), 1);
     expect(find.text('Connected · tap to open'), findsOneWidget);
     await end(tester);
   });

@@ -16,6 +16,15 @@ object MediaKeys {
         val controls = playingNow?.controller?.transportControls
         val tw = TwBridge
         val down = event.action == KeyEvent.ACTION_DOWN
+        // The phone's music through CarPlay / Android Auto, unless something else plays now.
+        val link = PhoneLink.status.value
+        if (link.audio || (link.hadAudio && playingNow == null && tw.btTrack.value?.playing != true)) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE ->
+                    if (link.connected) { if (down) PhoneLink.mediaKey(event.keyCode); return true }
+            }
+        }
         if (controls == null && tw.available && tw.btTrack.value != null) {
             // Bluetooth music on a TS10 unit: steering keys go to the vendor Bluetooth app.
             when (event.keyCode) {

@@ -226,6 +226,8 @@ object UsbMusic {
         } else {
             if (!requestFocus()) return
             yielded = false
+            // The radio or Bluetooth may have taken the speakers meanwhile.
+            CarCore.write(40465, 192, 3)
             p.start()
             _state.value = _state.value.copy(playing = true)
         }

@@ -27,9 +27,9 @@ class _PhoneLinkPageState extends State<PhoneLinkPage> with Live<PhoneLinkPage> 
   @override
   Widget build(BuildContext context) {
     final linked = live?['connected'] == true;
-    final mode = (live?['mode'] as String?) ?? '';
-    final apple = mode.startsWith('carplay') || mode.startsWith('airplay');
-    final android = mode.startsWith('auto');
+    final kind = (live?['kind'] as String?) ?? 'unknown';
+    final apple = kind == 'carplay';
+    final android = kind == 'android_auto';
     // Connected without saying as what: either card opens it.
     final either = linked && !apple && !android;
     // Nothing heard from the engine yet (MMI just started): the phone may well be connected.
@@ -75,8 +75,12 @@ class _PhoneLinkPageState extends State<PhoneLinkPage> with Live<PhoneLinkPage> 
               ),
             ]),
           ),
-        const SizedBox(height: 20),
-        const SizedBox(height: 8),
+        const SizedBox(height: 28),
+        if (linked)
+          MibRow(label: 'Talk to Siri or Google Assistant', height: 70, onTap: () => Bridge.call('phoneLinkVoice')),
+        // Without this right Android ignores the automatic opening while another app is in front.
+        if (available && live?['auto'] != false && live?['overApps'] == false)
+          MibRow(label: 'Allow opening over other apps', height: 70, onTap: () => Bridge.call('system', {'what': 'overlay'})),
         if (available)
           MibRow(
             label: 'Open CarPlay / Android Auto when the phone connects',

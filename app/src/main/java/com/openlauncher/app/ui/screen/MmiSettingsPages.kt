@@ -82,7 +82,7 @@ internal fun MmiDisplayPage() {
         brightness = v
         runCatching {
             Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (v * 255).roundToInt().coerceIn(5, 255))
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (v * 255).roundToInt().coerceIn(30, 255))
         }
     }
     // Day / night: Auto = the screen's automatic brightness, Day = full, Night = 30 %.
@@ -103,7 +103,7 @@ internal fun MmiDisplayPage() {
                 )
             })
         } else {
-            MibSliderRow("Brightness", brightness, { setBrightness(it.coerceAtLeast(0.02f)) })
+            MibSliderRow("Brightness", brightness, { setBrightness(it.coerceAtLeast(0.12f)) })
             Text("Day / night mode", color = Color.White, fontFamily = MmiFont, fontSize = 24.sp, modifier = Modifier.padding(start = 8.dp, top = 18.dp, bottom = 12.dp))
             MibSegmented(listOf("Auto", "Day", "Night"), dayNight, { i ->
                 dayNight = i
