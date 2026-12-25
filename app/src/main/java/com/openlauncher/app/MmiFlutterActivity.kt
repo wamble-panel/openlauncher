@@ -303,9 +303,7 @@ class MmiFlutterActivity : FlutterActivity() {
                     }
                     "devSend" -> {
                         val app = applicationContext
-                        com.openlauncher.app.util.DevUpload.start(app) {
-                            com.openlauncher.app.util.CarAppsExport.export(app) { s -> com.openlauncher.app.util.DevUpload.say(s) }
-                        }
+                        com.openlauncher.app.util.DevUpload.start(app)
                         result.success(null)
                     }
                     "devStatus" -> result.success(mapOf(

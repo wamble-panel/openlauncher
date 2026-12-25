@@ -99,7 +99,6 @@ internal fun MmiCleanupPage() {
                         tweaks = UnitCleanup.speedTweaksApplied(app)
                         UnitCleanup.writeScripts(app, list, selected)
                         java.io.File(com.openlauncher.app.util.CarAppsExport.dir(app), "mmi-packages.txt").writeText(UnitCleanup.packageList(list))
-                        com.openlauncher.app.util.CarAppsExport.export(app) { s -> com.openlauncher.app.util.DevUpload.say(s) }
                     }
                 },
                 MmiLine.STAR, Modifier.fillMaxWidth(),

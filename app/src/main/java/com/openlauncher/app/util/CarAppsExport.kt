@@ -1,10 +1,7 @@
 package com.openlauncher.app.util
 
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -12,8 +9,8 @@ import java.util.zip.ZipOutputStream
 /**
  * Packs the unit's car software for study: every app that came with the unit or belongs
  * to its makers, the car libraries, and a map of what each app offers (screens, services,
- * broadcasts). Zips stay small enough for GitHub and land in MMI's reports folder, which
- * [DevUpload] sends. Google's apps, web engines, theme overlays and apps the driver
+ * broadcasts). [DevUpload] packs and sends it one small zip at a time and notes what has
+ * arrived, so nothing is packed or sent twice. Google's apps, web engines, theme overlays and apps the driver
  * installed are left out: nothing to learn there, and they are most of the size.
  */
 object CarAppsExport {
@@ -66,9 +63,8 @@ object CarAppsExport {
         "/system/framework/framework.jar",
         "/system/framework/services.jar",
     )
-    // GitHub's web upload takes files up to 25 MB: parts stay well below that.
-    private const val PART_LIMIT = 20L * 1024 * 1024
-    private const val CHUNK = 15L * 1024 * 1024
+    // One zip holds about this much: small enough for GitHub, and little to redo after a break.
+    internal const val PART_LIMIT = 15L * 1024 * 1024
 
     fun dir(context: Context) = File(context.filesDir, "reports").apply { mkdirs() }
 
@@ -78,13 +74,90 @@ object CarAppsExport {
             .flatMap { d -> d.listFiles()?.toList().orEmpty() }
             .filter { it.isFile && it.canRead() && it.name.endsWith(".so") && it.name.contains("tw", ignoreCase = true) && it.length() < 8L * 1024 * 1024 }
 
-    /** Builds the zips; returns their names, or null if nothing could be read. */
-    suspend fun export(context: Context, onProgress: (String) -> Unit): List<String>? = withContext(Dispatchers.IO) {
+    /** A file, or one numbered piece of a big one. [state] changes when the file does. */
+    class Piece(val entry: String, val file: File, val offset: Long, val length: Long, val state: String) {
+        /** Its line in the list of what has already been sent. */
+        val receipt: String get() = "$entry\t$state"
+    }
+
+    /** [file] in pieces of at most [limit] bytes; a small file is one piece under its own name. */
+    internal fun pieces(path: String, file: File, firmware: String, limit: Long = PART_LIMIT): List<Piece> {
+        val size = file.length()
+        // Files of the system image often all carry the same date: the firmware's version tells them apart.
+        val state = "$size:${file.lastModified()}:$firmware"
+        if (size <= limit) return listOf(Piece(path, file, 0, size, state))
+        return (0..(size - 1) / limit).map { i ->
+            Piece("$path.%03d".format(java.util.Locale.US, i), file, i * limit, minOf(limit, size - i * limit), state)
+        }
+    }
+
+    /** The pieces still to send, grouped into zips of about [limit] bytes, in order. */
+    internal fun parts(all: List<Piece>, sent: Set<String>, limit: Long = PART_LIMIT): List<List<Piece>> {
+        val out = ArrayList<ArrayList<Piece>>()
+        var size = 0L
+        for (p in all) {
+            if (p.receipt in sent) continue
+            if (out.isEmpty() || size + p.length > limit) { out += ArrayList<Piece>(); size = 0 }
+            out.last() += p
+            size += p.length
+        }
+        return out
+    }
+
+    /**
+     * Writes one zip with a manifest (path, bytes, SHA-256 of each piece) and returns the pieces
+     * that could not be read. Apps are already compressed, so they are only wrapped; the rest
+     * gets the quickest compression. The zip is opened again and must hold what was written.
+     */
+    internal fun writePart(zip: File, pieces: List<Piece>): List<Piece> {
+        val unreadable = ArrayList<Piece>()
+        val manifest = StringBuilder("MMI export manifest (path, bytes, sha256)\n")
+        var entries = 0
+        ZipOutputStream(zip.outputStream().buffered(64 * 1024)).use { z ->
+            val buf = ByteArray(64 * 1024)
+            for (p in pieces) {
+                val input = runCatching { java.io.RandomAccessFile(p.file, "r").also { it.seek(p.offset) } }.getOrNull()
+                if (input == null) { unreadable += p; continue }
+                input.use {
+                    z.setLevel(if (p.file.name.endsWith(".apk")) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
+                    z.putNextEntry(ZipEntry(p.entry))
+                    val sha = java.security.MessageDigest.getInstance("SHA-256")
+                    var left = p.length
+                    while (left > 0) {
+                        val n = it.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                        if (n < 0) throw java.io.IOException("${p.entry} ended early")
+                        z.write(buf, 0, n)
+                        sha.update(buf, 0, n)
+                        left -= n
+                    }
+                    z.closeEntry()
+                    entries++
+                    manifest.append(p.entry).append('\t').append(p.length).append('\t')
+                        .append(sha.digest().joinToString("") { b -> "%02x".format(b) }).append('\n')
+                }
+            }
+            z.putNextEntry(ZipEntry("manifest.txt"))
+            z.write(manifest.toString().toByteArray())
+            z.closeEntry()
+            entries++
+        }
+        val found = ZipFile(zip).use { it.size() }
+        if (found != entries) throw java.io.IOException("${zip.name}: $found of $entries entries readable")
+        return unreadable
+    }
+
+    /** What the firmware build needs to know (partitions, boot services) and what each app offers. */
+    fun writeReports(context: Context) {
         val out = dir(context)
-        out.listFiles { f -> f.name.startsWith("mmi-car-apps") }?.forEach { it.delete() }
-        val apps = apps(context)
+        runCatching { File(out, "mmi-system.txt").writeText(systemReport()) }
+        runCatching { File(out, "mmi-functions.txt").writeText(functions(context, apps(context))) }
+    }
+
+    /** Everything worth sending, the makers' own apps first. */
+    fun collect(context: Context): List<Piece> {
+        val firmware = android.os.Build.VERSION.INCREMENTAL.orEmpty()
         val files = ArrayList<Pair<String, File>>()
-        apps.forEach { ai ->
+        apps(context).forEach { ai ->
             runCatching {
                 val apks = listOf(ai.sourceDir) + (ai.splitSourceDirs?.toList() ?: emptyList())
                 apks.forEachIndexed { i, p -> files += "apps/${ai.packageName}${if (i == 0) "" else ".split$i"}.apk" to File(p) }
@@ -100,96 +173,9 @@ object CarAppsExport {
         nativeLibs().filter { it.name.contains("twutil", ignoreCase = true) || it.name.startsWith("libtw") }
             .forEach { files += "lib/${it.parentFile?.name}/${it.name}" to it }
         // ZLink's saved CarPlay / Android Auto pairings and settings. Its APK is already
-        // in PACKAGES; its data lives in /data/data, so only a rooted unit can add it.
-        val zlinkData = packZLinkData(context)
-        if (zlinkData != null) files += "zlink/zlink-data.tar" to zlinkData
-        // What the firmware build needs to know: partitions, boot-time services, build.
-        runCatching { File(out, "mmi-system.txt").writeText(systemReport()) }
-        runCatching { File(out, "mmi-functions.txt").writeText(functions(context, apps)) }
-        if (files.isEmpty()) return@withContext null
-        // The zips wait on the unit until they are sent: never fill its storage up.
-        val mb = files.sumOf { it.second.length() } / (1024 * 1024)
-        val free = out.usableSpace / (1024 * 1024)
-        if (free < mb + 200) throw java.io.IOException("needs ${mb + 200} MB free on the unit, there are $free MB")
-
-        val names = ArrayList<String>()
-        var part = 0
-        var zip: ZipOutputStream? = null
-        var current: File? = null
-        var entries = 0
-        // Every finished zip is opened again and must hold exactly what was written.
-        fun closeAndCheck() {
-            val z = zip ?: return
-            z.close()
-            val f = current ?: return
-            val found = java.util.zip.ZipFile(f).use { it.size() }
-            if (found != entries) throw java.io.IOException("${f.name}: $found of $entries entries readable")
-        }
-        fun next() {
-            closeAndCheck()
-            part++
-            current = File(out, "mmi-car-apps-$part.zip").also { names += it.name }
-            zip = ZipOutputStream(current!!.outputStream().buffered())
-            entries = 0
-        }
-        // A write error stops the export: a half-written entry would leave a broken zip.
-        fun add(name: String, write: (java.io.OutputStream) -> Unit) {
-            zip!!.putNextEntry(ZipEntry(name))
-            write(zip!!)
-            zip!!.closeEntry()
-            zip!!.flush()
-            entries++
-        }
-        // What went in (size and SHA-256 of each original file) and what could not be read.
-        val manifest = StringBuilder("MMI export manifest (path, bytes, sha256)\n")
-        val skipped = ArrayList<String>()
-        next()
-        files.forEachIndexed { i, (path, file) ->
-            withContext(Dispatchers.Main) { onProgress("Packing ${i + 1} of ${files.size} ($mb MB)…") }
-            val size = file.length()
-            if (size > PART_LIMIT) {
-                // Too big for one upload: split into numbered pieces, each in its own zip.
-                file.inputStream().use { input ->
-                    var piece = 0
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        if (entries > 0) next()
-                        var written = 0L
-                        var ended = false
-                        add("$path.%03d".format(piece)) { o ->
-                            while (written < CHUNK) {
-                                val n = input.read(buf, 0, minOf(buf.size.toLong(), CHUNK - written).toInt())
-                                if (n < 0) { ended = true; break }
-                                o.write(buf, 0, n)
-                                written += n
-                            }
-                        }
-                        piece++
-                        if (ended || written < CHUNK) break
-                    }
-                }
-                next()
-            } else {
-                // Start a new part when this file would push the current one over the limit.
-                val input = runCatching { file.inputStream() }.getOrNull()
-                if (input == null) {
-                    skipped += path
-                    return@forEachIndexed
-                }
-                if (entries > 0 && current!!.length() + size > PART_LIMIT) next()
-                add(path) { o -> input.use { it.copyTo(o) } }
-            }
-        }
-        closeAndCheck()
-        files.forEach { (path, file) ->
-            if (path !in skipped) manifest.append(path).append('\t').append(file.length()).append('\t')
-                .append(runCatching { AppUpdater.sha256(file) }.getOrDefault("?")).append('\n')
-        }
-        if (skipped.isNotEmpty()) manifest.append("\nNot readable, left out:\n").append(skipped.joinToString("\n")).append('\n')
-        File(out, "mmi-export-manifest.txt").writeText(manifest.toString())
-        // The raw ZLink tar is now inside the zip parts; don't leave it to upload loose.
-        zlinkData?.delete()
-        names
+        // among the apps; its data lives in /data/data, so only a rooted unit can add it.
+        packZLinkData(context)?.let { files += "zlink/zlink-data.tar" to it }
+        return files.distinctBy { it.first }.flatMap { (path, file) -> pieces(path, file, firmware) }
     }
 
     /**
