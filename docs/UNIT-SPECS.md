@@ -54,7 +54,7 @@ twdataconfig, twupdate, private, media_data, metadata, frp, UDISK, vbmeta, vbmet
 ## Sound chip, unit commands and trip counters (from the vendor apps; not tried in the car yet)
 
 - **Sound chip:** message 266 returns the firmware text; the 4th character of its 4th part is the chip
-  (6 = Rohm). Message 257 with 255 returns its settings. On the Rohm: index 0 = mode (1 = hand-set curve,
+  (6 = Rohm). **The Astra unit is type 3** (`T13.1.1-100-801-A6F39D-250505`, 25 Dec 2026), so the chip equaliser stays off there. Message 257 with 255 returns its settings. On the Rohm: index 0 = mode (1 = hand-set curve,
   6 and up = presets), 1-16 = level (14 = flat, 1 dB steps, sent with 20 filter bytes), 17-32 = width x 10,
   33 = sample rate (0 = 44.1 kHz, 1 = 48 kHz). MMI only touches a Rohm that has answered, and saves its levels first
   (the chip does not report each band's exact frequency, so MMI restores the middle one of three).
@@ -62,3 +62,6 @@ twdataconfig, twupdate, private, media_data, metadata, frp, UDISK, vbmeta, vbmet
   `/proc/self/status` into its own folder to see whether it is accepted and with which rights.
 - **Car trip counters:** CAN frame 0x83 with `[96, 1]` or `[96, 2]` resets them.
 - **Fuel flow?** Frame 0x32, bytes 2-3: `00 08` at idle. MMI logs it (`FUEL` lines) to work out the unit.
+- **Vendor radio and the knob:** `com.tw.radio` answers message 40449 (3 / 4 = next / previous favourite, 9 / 10 =
+  seek) whenever its process runs, without checking which screen is in front. While it is enabled it can change the
+  station on a knob turn whatever MMI does; MMI only answers 40449 itself once that app is disabled.

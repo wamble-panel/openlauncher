@@ -78,7 +78,12 @@ object DevUpload {
         var count = 0
         val done = HashSet<String>()
         suspend fun sendReports() {
-            for (f in reportFiles(context)) if (done.add(f.name)) { put(context, folder, f); count++ }
+            for (f in reportFiles(context)) if (done.add(f.name)) {
+                // The log goes on growing meanwhile: send a copy that holds still.
+                val copy = f.copyTo(File(File(context.cacheDir, "send").apply { mkdirs() }, f.name), overwrite = true)
+                try { put(context, folder, copy) } finally { copy.delete() }
+                count++
+            }
         }
         say("Sending the logs and map readings…")
         runCatching { TwBridge.flushLogNow() }

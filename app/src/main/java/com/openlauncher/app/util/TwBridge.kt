@@ -80,6 +80,7 @@ object TwBridge {
 
     fun init(context: Context) {
         app = context.applicationContext
+        record("==== MMI started ${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())} ====")
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) = handle(intent)
         }
@@ -403,6 +404,7 @@ object TwBridge {
         synchronized(log) {
             log.addLast("$stamp  $line")
             while (log.size > 300) log.removeFirst()
+            unsaved.append(stamp).append("  ").append(line).append('\n')
         }
         // Written at most every 10 s, not on every line: the unit's eMMC is slow and
         // every rewrite of the file costs a stall and flash wear.
@@ -414,20 +416,26 @@ object TwBridge {
 
     @Volatile private var flushQueued = false
 
-    /** Writes the log file right away, on this thread (before sending reports). */
+    /** Lines not yet in the file. */
+    private val unsaved = StringBuilder()
+    private val saving = Any()
+
+    /**
+     * Adds the new lines to the log file right away, on this thread (before sending reports).
+     * The file carries on after a restart, so a drive's readings are still there later.
+     */
     fun flushLogNow() {
         flushQueued = false
-        val text = synchronized(log) { log.joinToString("\n") }
-        runCatching { File(File(app.filesDir, "reports").apply { mkdirs() }, "mmi-twlog.txt").writeText(text) }
+        synchronized(saving) {
+            val text = synchronized(log) { unsaved.toString().also { unsaved.setLength(0) } }
+            runCatching { LogFile.append(File(app.filesDir, "reports").apply { mkdirs() }, text) }
+        }
     }
 
-    /** Writes the log file in the background. */
+    /** Writes the new lines in the background. */
     fun flushLog() {
         flushQueued = false
-        val text = synchronized(log) { log.joinToString("\n") }
-        Thread {
-            runCatching { File(File(app.filesDir, "reports").apply { mkdirs() }, "mmi-twlog.txt").writeText(text) }
-        }.start()
+        Thread { flushLogNow() }.start()
     }
 
     fun recent(): List<String> = synchronized(log) { log.toList() }
