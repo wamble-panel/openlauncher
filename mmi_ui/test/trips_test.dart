@@ -1,7 +1,8 @@
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show SizedBox;
+import 'package:flutter/widgets.dart' show Scrollable, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mmi_ui/main.dart';
+import 'package:mmi_ui/theme/mib_icons.dart';
 import 'package:mmi_ui/widgets/mib_widgets.dart';
 
 void main() {
@@ -51,5 +52,28 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(calls.singleWhere((c) => c.method == 'vendorSwitch').arguments, {'pkg': 'com.tw.video', 'on': false});
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Bluetooth test on the developer page tells whether MMI may take over', (tester) async {
+    for (final (ok, text) in [
+      (true, 'works: Bluetooth can now be switched to MMI in Vendor apps'),
+      (false, 'no answer: the original Bluetooth app stays in charge'),
+    ]) {
+      await show(tester, 'developer', {'devPin': true, 'btTest': {'ok': ok}});
+      // The developer PIN, the first time round.
+      if (find.byIcon(MibIcons.check).evaluate().isNotEmpty) {
+        for (var i = 0; i < 4; i++) {
+          await tester.tap(find.text('1'));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await tester.tap(find.byIcon(MibIcons.check));
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      await tester.scrollUntilVisible(find.text('Bluetooth test'), 120, scrollable: find.byType(Scrollable).last);
+      await tester.tap(find.text('Bluetooth test'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(text), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 }

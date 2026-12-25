@@ -20,8 +20,8 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
 
 | App | What MMI needs |
 |---|---|
-| `com.tw.bt` | Calls, phone book, Bluetooth music and pairing. The radio part is a separate program, `gocsdk`; the app talks to it through the car library, opened as channel 8 at 115200 with ids 262, 267, 274, 513, 515, 769, 1296, 40456, 40477. Commands seen (some meanings inferred from names): 6 connect / disconnect, 10 call (1 answer, 2 reject or hang up, 3 dial, 4 tone), 20 music, 22 phone book and call lists, 28 pairing, 30 name, 32 PIN, 38 delete a pairing. Most answers still have to be mapped. It must be off before MMI can own the link |
-| `com.tw.ac` | Climate pop-up; CAN box climate frames |
+| `com.tw.bt` | **Built, not tried in the car.** `BtLink` / `BtModel`, see "Bluetooth module" below |
+| `com.tw.ac` | MMI already shows its climate data and pop-up through the app's service. To drop the app, MMI needs this car's climate frames; none are in the logs so far |
 | `com.tw.auxin` | AUX input: source request plus the video decoder (`tp2850` / `tp9930`) channel |
 
 ## Must stay
@@ -43,3 +43,39 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
   partitions, so it runs with full rights. They send it in two forms, `(3, 0, text)` and `(1, 0, text)`. MMI's
   "Unit command test" tries both with a harmless command first. Not tried in the car yet.
 - MMI uses `pm disable-user`, which `pm enable` undoes.
+
+## Bluetooth module
+
+The Bluetooth itself is a separate program, `gocsdk`. Apps talk to it through the car library opened as channel 8,
+speed 115200, ids 262, 267, 274, 513, 515, 769, 1296, 40456, 40477. The unit's radio, music and video apps open the same
+channel next to the Bluetooth app. ZLink has its own connection to `gocsdk`. Strings arrive as a pair (first, second).
+
+| From the module | Meaning |
+|---|---|
+| 4 | Device (address, name): arg1 0 the connected one, 1 an entry of the paired list |
+| 7 | Hands-free link, 2 = connected |
+| 9 | Link state: 2 connecting, 3-6 connected |
+| 11 | Call (number, name): 0 none, 1 incoming, 2 talking, 3 dialling, 4 ringing there. `++++` = withheld |
+| 21 / 55 / 71 | Playing / song (title, `artist-#album`) / position and length in ms |
+| 24 | Phone book entry (number, name): top byte 0 phone, 1 SIM; index 0 starts the list again |
+| 27, or 69 with 68 as end | Call lists, older and newer module |
+| 29 | Search result: number, (address, name); 0 = search over |
+| 31 / 33 | The unit's Bluetooth name / PIN |
+| 47 | The unit must ring itself (1) or stop (0) |
+| 65 | Signal, battery |
+
+| To the module | Meaning |
+|---|---|
+| 6 | 1 + address connects, 0 disconnects |
+| 10 | 0 hang up, 1 answer, 2 refuse, 3 + number dials, 4 + tone |
+| 20 | Music: 0 play / pause, 2 next, 3 previous |
+| 22 | Phone book: 255 and 127 load the stored one, 1 fetches it from the phone |
+| 26 (255), 67 (0-2) | Call lists, older and newer module |
+| 28 | 255 search, 0 stop, n connects result n |
+| **49** | **Module firmware update. Never send** |
+
+To the car: 1283 with the call state (0 none, 1 incoming, 2 dialling, 3 talking) or 16 + link state; 40465 (192, 8) asks for
+the Bluetooth sound source; 46 tells the module whether it is the source.
+
+Safety in MMI: the switch only appears after both tests on the Developer page have worked. If the module is silent for 20
+seconds after the change (90 after a start), MMI switches the original app back on.

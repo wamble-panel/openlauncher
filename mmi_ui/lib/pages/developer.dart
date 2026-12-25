@@ -51,6 +51,17 @@ class _DevListState extends State<_DevList> with Live<_DevList>, SettingsState<_
         });
   }
 
+  String? _btTest;
+
+  Future<void> _bluetoothTest() async {
+    setState(() => _btTest = 'testing…');
+    final r = await Bridge.call<Map<Object?, Object?>>('btTest');
+    if (!mounted) return;
+    setState(() => _btTest = r?['ok'] == true
+        ? 'works: Bluetooth can now be switched to MMI in Vendor apps'
+        : 'no answer: the original Bluetooth app stays in charge');
+  }
+
   @override
   Widget build(BuildContext context) {
     Widget open(String label, String key, IconData icon, String sub) => MibRow(label: label, sub: sub, icon: icon, onTap: () => widget.onOpen(key));
@@ -83,6 +94,12 @@ class _DevListState extends State<_DevList> with Live<_DevList>, SettingsState<_
         sub: _test ?? 'changes nothing: writes one small file into the MMI folder',
         icon: MibIcons.build,
         onTap: _commandTest,
+      ),
+      MibRow(
+        label: 'Bluetooth test',
+        sub: _btTest ?? 'changes nothing: listens to the Bluetooth module for a few seconds',
+        icon: MibIcons.mobile,
+        onTap: _bluetoothTest,
       ),
       open('System tuning', 'tuning', MibIcons.build, 'root speed-up, firmware backup'),
       MibRow(label: 'OpenGL ES graphics', sub: 'try if pages stutter; used from the next start', trailing: MibToggle(value: b('gles'), onChanged: (x) => set('gles', x))),

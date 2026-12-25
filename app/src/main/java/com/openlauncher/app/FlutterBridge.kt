@@ -242,6 +242,11 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
     // ── Calls ────────────────────────────────────────────────────────────────
 
     fun calls(): Map<String, Any?> {
+        val link = com.openlauncher.app.util.BtLink
+        if (link.active) return mapOf(
+            "allowed" to true,
+            "calls" to link.model.calls.take(80).map { mapOf("name" to it.name, "number" to it.number, "type" to it.type, "when" to "") },
+        )
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
             return mapOf("allowed" to false, "calls" to emptyList<Any>())
         }
@@ -441,6 +446,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
 
     @SuppressLint("MissingPermission")
     fun btScan() {
+        if (com.openlauncher.app.util.BtLink.active) { com.openlauncher.app.util.BtLink.search(); return }
         if (!registered) {
             registered = true
             ContextCompat.registerReceiver(ctx, btReceiver, IntentFilter().apply {
@@ -457,6 +463,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
 
     @SuppressLint("MissingPermission")
     fun btStop() {
+        if (com.openlauncher.app.util.BtLink.active) { com.openlauncher.app.util.BtLink.stopSearch(); return }
         runCatching { adapter?.cancelDiscovery() }
         scanning = false
         if (registered) {
@@ -466,7 +473,7 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
     }
 
     @SuppressLint("MissingPermission")
-    fun bt(): Map<String, Any?> = mapOf(
+    fun bt(): Map<String, Any?> = if (com.openlauncher.app.util.BtLink.active) moduleBt() else mapOf(
         "scanning" to scanning,
         "name" to runCatching { adapter?.name }.getOrNull(),
         "devices" to found.values.toList().mapNotNull { d ->
@@ -480,8 +487,26 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
         },
     )
 
+    /** The same list from the unit's Bluetooth module, while MMI runs it. */
+    private fun moduleBt(): Map<String, Any?> {
+        val m = com.openlauncher.app.util.BtLink.model
+        return mapOf(
+            "scanning" to m.searching,
+            "name" to m.ownName,
+            "devices" to (m.paired + m.found.values).distinctBy { it.address }.map {
+                val on = m.connected && it.address == m.address
+                mapOf("name" to it.name, "address" to it.address, "connected" to on, "connecting" to (!on && connecting == it.address))
+            },
+        )
+    }
+
     @SuppressLint("MissingPermission")
     fun btConnect(address: String) {
+        if (com.openlauncher.app.util.BtLink.active) {
+            connecting = address
+            com.openlauncher.app.util.BtLink.connect(address)
+            return
+        }
         runCatching { adapter?.cancelDiscovery() }
         scanning = false
         connecting = address
@@ -628,7 +653,7 @@ internal object VendorApps {
         Row("com.tw.radio.theme", "Radio theme", "test", "Pictures for the vendor radio; goes with it"),
         Row("com.tw.eq", "EQ", "test", "MMI equaliser and balance / fader; check the sound first"),
         Row("com.tw.music", "Music (USB)", "test", "MMI USB music replaces it; play a stick first"),
-        Row("com.tw.bt", "Bluetooth", "keep", "Calls, phonebook and Bluetooth music"),
+        Row("com.tw.bt", "Bluetooth", "keep", "Calls, phonebook, music. MMI can do it: run the Bluetooth test first"),
         Row("com.zjinnova.zlink", "Tlink5 (ZLink)", "keep", "CarPlay and Android Auto engine"),
         Row("com.tw.service", "TW service", "keep", "Car link and the reverse camera; part of the system"),
         Row("com.tw.service.xt", "XT service", "keep", "Command relay MMI uses (amplifier)"),
@@ -650,6 +675,10 @@ internal object VendorApps {
     /** Off only for apps MMI replaces; back on for any of them. */
     suspend fun switch(c: Context, pkg: String, on: Boolean): Boolean {
         val row = ROWS.firstOrNull { it.pkg == pkg } ?: return false
+        // Bluetooth changes hands: MMI takes over, and gives it back if the module stays silent.
+        if (pkg == com.openlauncher.app.util.BtLink.PKG) {
+            return if (on) com.openlauncher.app.util.BtLink.giveBack("asked by the driver") else com.openlauncher.app.util.BtLink.takeOver(c)
+        }
         val done = (on || row.status != "keep") && com.openlauncher.app.util.UnitCommand.switchApp(c, pkg, on)
         // MMI answers the car's radio buttons itself from the moment the original radio is off.
         if (done && pkg == "com.tw.radio") com.openlauncher.app.util.CarCore.vendorRadioPresent = on
@@ -660,9 +689,10 @@ internal object VendorApps {
         "canSwitch" to com.openlauncher.app.util.UnitCommand.canSwitchApps(c),
         "apps" to ROWS.mapNotNull { r ->
         val info = runCatching { c.packageManager.getApplicationInfo(r.pkg, 0) }.getOrNull() ?: return@mapNotNull null
+        val bt = r.pkg == com.openlauncher.app.util.BtLink.PKG && com.openlauncher.app.util.BtLink.tested(c)
         val spare = r.status == "safe" && com.openlauncher.app.util.UnitCommand.isSpareHome(c, r.pkg)
         mapOf(
-            "pkg" to r.pkg, "name" to r.name, "status" to if (spare) "keep" else r.status,
+            "pkg" to r.pkg, "name" to r.name, "status" to if (spare) "keep" else if (bt) "test" else r.status,
             "note" to if (spare) "The only other home screen: needed if MMI ever fails" else r.note, "enabled" to info.enabled,
         )
     })

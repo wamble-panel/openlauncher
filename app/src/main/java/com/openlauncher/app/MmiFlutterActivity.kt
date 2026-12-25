@@ -206,6 +206,7 @@ class MmiFlutterActivity : FlutterActivity() {
                     "tripsClear" -> { com.openlauncher.app.util.TripLog.clear(this); result.success(null) }
                     "carTripReset" -> result.success(com.openlauncher.app.util.CarSettings.resetTrip((arg<Number>("n") ?: 0).toInt()))
                     "commandTest" -> scope.launch { result.success(com.openlauncher.app.util.UnitCommand.test(this@MmiFlutterActivity)) }
+                    "btTest" -> scope.launch { result.success(com.openlauncher.app.util.BtLink.test(this@MmiFlutterActivity)) }
                     "vendorSwitch" -> scope.launch {
                         result.success(VendorApps.switch(this@MmiFlutterActivity, arg<String>("pkg") ?: "", arg<Boolean>("on") == true))
                     }

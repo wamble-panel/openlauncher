@@ -151,7 +151,7 @@ object TwBridge {
      * play/pause, so a "play if paused" follows once it has settled.
      */
     fun acquireBluetoothAudio(play: Boolean = true) {
-        send(Intent("net.easyconn.a2dp.acquire").putExtra("bluetoothName", "MMI"))
+        if (BtLink.active) BtLink.acquire() else send(Intent("net.easyconn.a2dp.acquire").putExtra("bluetoothName", "MMI"))
         if (play) main.postDelayed({ btMusic(BT_PLAY) }, 1500)
     }
 
@@ -161,7 +161,16 @@ object TwBridge {
     fun btNext() = btMusic(BT_NEXT)
     fun btPrev() = btMusic(BT_PREV)
 
-    private fun btMusic(code: Int) = send(Intent("com.tw.launcher.btmsg").putExtra("msg", code))
+    private fun btMusic(code: Int) {
+        if (!BtLink.active) return send(Intent("com.tw.launcher.btmsg").putExtra("msg", code))
+        when (code) {
+            BT_TOGGLE -> BtLink.toggle()
+            BT_NEXT -> BtLink.next()
+            BT_PREV -> BtLink.previous()
+            BT_PLAY -> BtLink.play()
+            BT_PAUSE -> BtLink.pause()
+        }
+    }
 
     // ── Radio: com.tw.service tunes on com.unisound.unicar.broadcast.action (it also
     // switches the car's source to radio); next/prev act on the current source.
@@ -310,9 +319,11 @@ object TwBridge {
     }
 
     /** Asks the vendor Bluetooth app to answer, end or place a call. */
-    fun answer() = send(Intent("action.intent.AIOS_ACCEPT"))
+    fun answer() {
+        if (BtLink.active) BtLink.answer() else send(Intent("action.intent.AIOS_ACCEPT"))
+    }
     fun hangUp() {
-        send(Intent("action.intent.AIOS_REJECT"))
+        if (BtLink.active) BtLink.hangUp() else send(Intent("action.intent.AIOS_REJECT"))
         // The driver ended it: if the module never confirms, leave the call screen anyway.
         // (A call that really goes on brings it back with its next message.)
         val c = _call.value
@@ -333,7 +344,35 @@ object TwBridge {
         val st = _call.value.state
         if (st == CallState.INCOMING || st == CallState.OUTGOING) main.postDelayed(noAnswer, 90_000)
     }
-    fun dial(number: String) = send(Intent("action.intent.AIOS_DIAL").putExtra("number", number))
+    fun dial(number: String) {
+        if (BtLink.active) BtLink.dial(number) else send(Intent("action.intent.AIOS_DIAL").putExtra("number", number))
+    }
+
+    /** News from the Bluetooth module while MMI does the original Bluetooth app's job. */
+    fun onBluetooth(topic: BtModel.Topic, m: BtModel) {
+        when (topic) {
+            BtModel.Topic.LINK -> {
+                _phoneConnected.value = m.connected
+                if (m.connected) acquireBluetoothAudio(play = false) else endCall("phone disconnected")
+                record("BT phone ${if (m.connected) "connected" else "disconnected"}")
+            }
+            BtModel.Topic.PHONE -> _phone.value = Phone(m.phoneName, m.battery, m.signal)
+            BtModel.Topic.TRACK -> _btTrack.value =
+                if (m.title.isEmpty()) null else BtTrack(m.title, m.artist, m.playing, m.positionMs, m.durationMs)
+            BtModel.Topic.CALL -> {
+                val was = _call.value
+                val state = when (m.call) {
+                    1 -> CallState.INCOMING
+                    2 -> CallState.ACTIVE
+                    3, 4 -> CallState.OUTGOING
+                    else -> CallState.NONE
+                }
+                _call.value = if (state == CallState.NONE) Call(state, null, null, 0L)
+                else Call(state, m.callNumber, m.callName, if (was.state == state) was.since else System.currentTimeMillis())
+                watchCall()
+            }
+        }
+    }
 
     private fun send(intent: Intent) {
         runCatching { app.sendBroadcast(intent) }

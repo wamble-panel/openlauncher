@@ -48,6 +48,8 @@ internal fun Context.placeCall(number: String) {
 }
 
 private fun Context.readContacts(): List<Contact> = runCatching {
+    val link = com.openlauncher.app.util.BtLink
+    if (link.active) return link.model.contacts.map { Contact(it.name, it.number, "") }.sortedBy { it.name.lowercase() }
     contentResolver.query(
         ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
         arrayOf(
@@ -69,6 +71,11 @@ private fun Context.readContacts(): List<Contact> = runCatching {
 }.getOrDefault(emptyList())
 
 private fun Context.readRecents(): List<RecentCall> = runCatching {
+    val link = com.openlauncher.app.util.BtLink
+    if (link.active) return link.model.calls.take(60).map {
+        val type = when (it.type) { "out" -> CallLog.Calls.OUTGOING_TYPE; "missed" -> CallLog.Calls.MISSED_TYPE; else -> CallLog.Calls.INCOMING_TYPE }
+        RecentCall(it.name, it.number, type, 0L)
+    }
     contentResolver.query(
         CallLog.Calls.CONTENT_URI,
         arrayOf(CallLog.Calls.CACHED_NAME, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE),
@@ -132,7 +139,7 @@ internal fun MmiContactsPage(startTab: Int = 0) {
                             CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
                             else -> "Incoming"
                         },
-                        DateUtils.getRelativeTimeSpanString(r.at, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString(),
+                        if (r.at == 0L) "" else DateUtils.getRelativeTimeSpanString(r.at, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString(),
                     ) { context.placeCall(r.number) }
                 }
             }
