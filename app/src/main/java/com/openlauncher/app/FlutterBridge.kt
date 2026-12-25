@@ -550,7 +550,7 @@ internal fun carInfo(): Map<String, Any?> {
     val car = com.openlauncher.app.util.CarCore.data.value
     val info = com.openlauncher.app.util.CarInfoLink.info.value
     return mapOf(
-        "speed" to (info.speedKmh ?: car.speedKmh),
+        "speed" to info.speedKmh,
         "rpm" to info.rpm,
         "handbrake" to info.handbrake,
         "headlights" to info.headlights,
