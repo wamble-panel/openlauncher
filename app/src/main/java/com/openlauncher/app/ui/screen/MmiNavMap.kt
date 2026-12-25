@@ -170,12 +170,16 @@ internal fun NavMap(
         map.wake()
     }
 
-    val covered = remember { mutableStateMapOf<String, FloatArray>() }
+    val covered = remember { mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
     val card: (String) -> Modifier = { name ->
-        Modifier.onGloballyPositioned { c -> c.boundsInRoot().let { covered[name] = floatArrayOf(it.left, it.top, it.right, it.bottom) } }
+        Modifier.onGloballyPositioned { c ->
+            val r = c.boundsInRoot()
+            // Only a card that really moved: every write here draws the page again.
+            if (covered[name] != r) covered[name] = r
+        }
     }
     LaunchedEffect(covered.toMap(), nav.destination != null, following) {
-        map.scene.covered = covered.filterKeys { it != "turn" || nav.destination != null }.values.toList()
+        map.scene.covered = covered.filterKeys { it != "turn" || nav.destination != null }.values.map { floatArrayOf(it.left, it.top, it.right, it.bottom) }
         // The car sits right of the turn card, so the road ahead stays free.
         map.scene.anchorX = if (nav.destination != null) 0.18f else 0f
         map.wake()
