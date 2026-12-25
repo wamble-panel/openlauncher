@@ -134,6 +134,7 @@ class MmiVideoActivity : ComponentActivity() {
     private fun play() {
         if (audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_FAILED) return
         UsbMusic.pause()
+        CarCore.setAux(false)
         view?.start()
         playing = true
     }

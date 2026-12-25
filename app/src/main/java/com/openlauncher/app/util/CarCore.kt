@@ -198,7 +198,19 @@ object CarCore {
     private const val SOURCE_REQUEST = 40465 // 0x9E11
     private const val RADIO_SOURCE = 1
 
-    fun radioSource(): Boolean = write(SOURCE_REQUEST, 192, RADIO_SOURCE)
+    fun radioSource(): Boolean { aux = false; return write(SOURCE_REQUEST, 192, RADIO_SOURCE) }
+
+    /** MMI has the speakers on the AUX input (sound only; the original AUX app also shows a picture). */
+    @Volatile var aux = false
+        private set
+
+    /** As the original AUX app: 7 on opening it, 135 on leaving. */
+    fun setAux(on: Boolean): Boolean {
+        if (on == aux) return true
+        val sent = if (on) write(769, 192, 7) else write(SOURCE_REQUEST, 192, 135)
+        if (sent) aux = on
+        return sent
+    }
     fun radioTune(am: Boolean, freq: Float): Boolean =
         if (am) write(1026, 130, freq.toInt()) else write(1026, 128, Math.round(freq * 100))
     fun radioSeek(up: Boolean): Boolean = write(RADIO, 1, if (up) 1 else 0)

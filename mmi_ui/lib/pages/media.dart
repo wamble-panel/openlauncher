@@ -380,7 +380,15 @@ class _SourcePageState extends State<SourcePage> with Live<SourcePage> {
         };
     return ListView(padding: const EdgeInsets.only(top: 12), children: [
       MibRow(label: 'Radio', icon: MibIcons.cell_tower, onTap: () => widget.onOpen('radio')),
-      MibRow(label: 'AUX input', icon: MibIcons.headphones, onTap: () => Bridge.call('aux')),
+      MibRow(
+        label: 'AUX input',
+        sub: live?['aux'] == true ? 'Playing' : null,
+        icon: MibIcons.headphones,
+        onTap: () async {
+          await Bridge.call('aux');
+          refresh();
+        },
+      ),
       MibRow(label: 'USB video', icon: MibIcons.movie, onTap: () => Bridge.call('usbVideo')),
       for (final s in list)
         MibRow(

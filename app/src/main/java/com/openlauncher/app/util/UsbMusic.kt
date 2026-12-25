@@ -284,6 +284,7 @@ object UsbMusic {
     }
 
     private fun requestFocus(): Boolean {
+        CarCore.setAux(false)
         val am = app?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
         val req = focus ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())

@@ -417,11 +417,12 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
                 val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(p, 0)).toString() }.getOrDefault(p)
                 list += mapOf("key" to "pkg:$p", "label" to label, "kind" to "app", "playing" to (p == playing))
             }
-        return mapOf("sources" to list)
+        return mapOf("sources" to list, "aux" to com.openlauncher.app.util.CarCore.aux)
     }
 
     fun source(key: String) {
         if (key != "usb") com.openlauncher.app.util.UsbMusic.stop()
+        com.openlauncher.app.util.CarCore.setAux(false)
         when {
             key == "bt" -> TwBridge.btPlay()
             key.startsWith("pkg:") -> launch(key)
@@ -672,7 +673,7 @@ internal object VendorApps {
         Row("com.tw.reverse", "Mirror camera (stream media)", "keep", "Also starts the parking radar; the reverse picture itself is TW service"),
         Row("com.tw.ac", "Air conditioning", "keep", "Climate pop-up. MMI can do it only if this car sends climate in the plain form"),
         Row("com.dofun.carsetting", "Unit settings", "keep", "Loads the unit's settings at every start"),
-        Row("com.tw.auxin", "AUX", "keep", "Needed only if you use the AUX input"),
+        Row("com.tw.auxin", "AUX", "test", "MMI switches the AUX sound itself; a picture on the AUX input is lost"),
         Row("com.tw.dvr", "Dash cam", "keep", "Needed only with a dash cam"),
         Row("com.tw.tv", "TV", "keep", "Needed only with a TV tuner"),
         Row("com.tw.rightview", "Right-side camera", "keep", "Needed only with a side camera"),

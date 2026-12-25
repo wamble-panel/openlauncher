@@ -260,6 +260,7 @@ class MmiFlutterActivity : FlutterActivity() {
                         scope.launch { result.success(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { UsbLibrary.get(mode, filter) }) }
                     }
                     "usbPlay" -> {
+                        com.openlauncher.app.util.CarCore.setAux(false)
                         UsbLibrary.play(arg<String>("mode") ?: "songs", arg<String>("filter"), (arg<String>("id") ?: "0").toLong())
                         result.success(null)
                     }
@@ -299,9 +300,14 @@ class MmiFlutterActivity : FlutterActivity() {
                     }
                     "usbVideo" -> { MmiVideoActivity.start(this); result.success(null) }
                     "aux" -> {
-                        result.success(car.launch("pkg:com.tw.auxin") || runCatching {
+                        val core = com.openlauncher.app.util.CarCore
+                        // Tapped again: off. Without the original app MMI switches the sound over itself.
+                        result.success(if (core.aux) core.setAux(false) else car.launch("pkg:com.tw.auxin") || runCatching {
                             startActivity(Intent().setClassName("com.tw.auxin", "com.tw.auxin.AuxInActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
-                        }.getOrDefault(false))
+                        }.getOrDefault(false) || run {
+                            com.openlauncher.app.util.UsbMusic.pause()
+                            core.setAux(true)
+                        })
                     }
                     "devSend" -> {
                         val app = applicationContext

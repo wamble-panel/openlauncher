@@ -23,7 +23,7 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
 | `com.tw.bt` | **Built, not tried in the car.** `BtLink` / `BtModel`, see "Bluetooth module" below |
 | `com.tw.ac` | MMI shows its climate data and pop-up through the app's service. How the messages are laid out for this car is in a separate file, `AirConditionTheme.apk` (`assets`), which the move-over button now collects. For some cars the unit sends climate in one plain form (1289), which MMI reads by itself; whether the Astra is one is not known |
 | `com.tw.carinfoservice` | **Built, not tried in the car.** `CarBus` reads the same messages, see "Car data" below. MMI offers the switch only after it has heard the speed from the car itself |
-| `com.tw.auxin` | AUX input: source request plus the video decoder (`tp2850` / `tp9930`) channel |
+| `com.tw.auxin` | **Sound built, not tried in the car:** (769, 192, 7) on, (40465, 192, 135) off. The picture needs the video decoder's system files, which only the car library's command runner can write |
 
 ## Must stay
 

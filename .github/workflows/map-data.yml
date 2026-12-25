@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 25   # the newest map builder (planetiler) needs it
 
       - uses: actions/setup-python@v5
         with:
@@ -98,6 +98,8 @@ jobs:
       - name: Upload map package
         # A full artifact store must never stop the map release below.
         continue-on-error: true
+        # A test run on another branch keeps no copy (storage limit).
+        if: github.ref == 'refs/heads/mbux' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: egypt-map-data
