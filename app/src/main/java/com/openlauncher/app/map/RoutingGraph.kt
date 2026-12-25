@@ -180,6 +180,48 @@ class RoutingGraph private constructor(private val buf: ByteBuffer) {
         return best?.takeIf { it.distanceM <= maxMeters }
     }
 
+    /** Every road within [maxMeters] (up to 120) of a position, with the nearest point on it. */
+    fun candidates(lat: Double, lon: Double, maxMeters: Double): List<Snap> {
+        val latE6 = (lat * 1e6).toInt()
+        val lonE6 = (lon * 1e6).toInt()
+        // Roads are listed in the squares their points lie in, at least every 250 m.
+        val margin = maxMeters + 130
+        val dLat = (margin / 111_320.0 * 1e6).toInt()
+        val dLon = (margin / (111_320.0 * cos(Math.toRadians(lat))) * 1e6).toInt()
+        val near = (maxMeters / 111_320.0 * 1e6).toInt()
+        val nearLon = (maxMeters / (111_320.0 * cos(Math.toRadians(lat))) * 1e6).toInt()
+        val out = ArrayList<Snap>()
+        val seen = HashSet<Int>()
+        for (row in (latE6 - dLat - gridMinLat) / gridCell..(latE6 + dLat - gridMinLat) / gridCell) {
+            for (col in (lonE6 - dLon - gridMinLon) / gridCell..(lonE6 + dLon - gridMinLon) / gridCell) {
+                if (col < 0 || col >= gridCols) continue
+                val k = binarySearch(gridKeys, gridKeyCount, row * gridCols + col)
+                if (k < 0) continue
+                for (i in gridOff.get(k) until gridOff.get(k + 1)) {
+                    val u = gridEntries.get(i)
+                    if (!passes(u, latE6 - near, latE6 + near, lonE6 - nearLon, lonE6 + nearLon) || !seen.add(u)) continue
+                    projectOnto(u, lat, lon)?.takeIf { it.distanceM <= maxMeters }?.let { out += it }
+                }
+            }
+        }
+        return out
+    }
+
+    /** Whether a road's bounding box touches this one. No objects are made: most roads end here. */
+    private fun passes(u: Int, lat0: Int, lat1: Int, lon0: Int, lon1: Int): Boolean {
+        val n = pointCount(u)
+        var below = true; var above = true; var left = true; var right = true
+        for (i in 0 until n) {
+            val a = pointLatE6(u, i); val b = pointLonE6(u, i)
+            if (a >= lat0) below = false
+            if (a <= lat1) above = false
+            if (b >= lon0) left = false
+            if (b <= lon1) right = false
+            if (!below && !above && !left && !right) return true
+        }
+        return false
+    }
+
     private fun projectOnto(u: Int, lat: Double, lon: Double): Snap? {
         val (pLat, pLon) = polyline(u)
         val cosLat = cos(Math.toRadians(lat))

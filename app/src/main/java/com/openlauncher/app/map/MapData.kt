@@ -19,6 +19,8 @@ import kotlin.math.sqrt
 object MapData {
     fun dir(context: Context) = File(context.getExternalFilesDir(null) ?: context.filesDir, "map").apply { mkdirs() }
     fun tiles(context: Context) = File(dir(context), "egypt.mbtiles")
+    /** The ready-to-draw map (tools/map/build_draw_tiles.py). */
+    fun picture(context: Context) = File(dir(context), "egypt-map.mmt")
     fun search(context: Context) = File(dir(context), "egypt-search.db")
     fun safety(context: Context) = File(dir(context), "egypt-safety.db")
     fun routing(context: Context) = File(dir(context), "egypt-routing.graph")
@@ -41,6 +43,7 @@ object MapData {
             }
             when {
                 name.endsWith(".mbtiles", ignoreCase = true) -> Triple(uri, tiles(context), size)
+                name.endsWith(".mmt", ignoreCase = true) -> Triple(uri, picture(context), size)
                 name.endsWith(".graph", ignoreCase = true) -> Triple(uri, routing(context), size)
                 name.contains("safety", ignoreCase = true) && name.endsWith(".db", ignoreCase = true) -> Triple(uri, safety(context), size)
                 name.endsWith(".db", ignoreCase = true) -> Triple(uri, search(context), size)

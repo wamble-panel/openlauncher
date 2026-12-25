@@ -46,9 +46,9 @@ data class NavState(
     val course: Float = 0f,
     val voiceOn: Boolean = true,
     val routingAvailable: Boolean = false,
+    /** Name of the road the car is on. */
+    val road: String = "",
 )
-
-private data class SpeedCamera(val lat: Double, val lon: Double, val limit: Int, val user: Boolean)
 
 /**
  * Process-wide guidance: keeps following the route, speaking and warning while
@@ -72,18 +72,33 @@ object NavigationEngine {
     // an older request gives up instead of keeping the route worker busy.
     @Volatile private var request = 0
     private var cameras: List<SpeedCamera> = emptyList()
+    @Volatile private var cameraWatch: CameraWatch? = null
+    /** Goes up when the cameras change (map symbols). */
+    @Volatile var camerasVersion = 0
+        private set
+
+    /** Keeps the car on its road between the fixes; the map asks it for every frame. */
+    val tracker = CarTracker().apply { carSpeed = { com.openlauncher.app.util.LiveSpeed.mps() } }
+    private var routeRoads: Set<Int> = emptySet()
+    private var routeRoadsOf: Route? = null
 
     private var lastLat = Double.NaN
     private var lastLon = Double.NaN
-    private var courseLat = Double.NaN
-    private var courseLon = Double.NaN
     private var progressIndex = 0
     private var offRouteFixes = 0
     private var rerouteAfter = 0L
-    private var lastFreeSnap = 0L
-    private var freeDriveLimit = 0
+    private var limitSeen = 0
+    private var limitSeenTimes = 0
+    private var limitShown = 0
+    private val overspeedWatch = OverspeedWatch()
+    private var roadShown = -1
+    private var roadName = ""
+    private var savedPlaceAt = 0L
+    private var savedLat = Double.NaN
+    private var savedLon = 0.0
     private val spokenStage = HashMap<Int, Int>()
-    private val announcedCameras = HashSet<Int>()
+    /** Cameras already announced on this pass, with the time they were last ahead. */
+    private val announcedCameras = HashMap<Int, Long>()
     private var arrivalSpoken = false
     private var awaitingFix = false
 
@@ -119,7 +134,7 @@ object NavigationEngine {
         scope.launch(worker) {
             CarLocation.get(app).location.filterNotNull()
                 // Satellite counts repeat the same position: only real fixes count (off-route, camera).
-                .distinctUntilChangedBy { it.timestamp }.collect { update(it.latitude, it.longitude, it.speedMps) }
+                .distinctUntilChangedBy { it.timestamp }.collect { update(it) }
         }
         voiceStatus = "Starting…"
         tts = TextToSpeech(app) { status ->
@@ -168,21 +183,49 @@ object NavigationEngine {
         val list = ArrayList<SpeedCamera>()
         runCatching {
             SQLiteDatabase.openDatabase(MapData.safety(ctx).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-                db.rawQuery("SELECT lat, lon, maxspeed FROM cameras", null).use { c ->
-                    while (c.moveToNext()) list += SpeedCamera(c.getDouble(0), c.getDouble(1), c.getInt(2), false)
+                db.rawQuery("SELECT lat, lon, maxspeed, direction FROM cameras", null).use { c ->
+                    while (c.moveToNext()) list += SpeedCamera(c.getDouble(0), c.getDouble(1), c.getInt(2), false, degrees(c.getString(3)))
                 }
             }
         }
         list += userCameras(ctx)
-        cameras = list
+        setCameras(list)
+        tracker.reset()
         _state.update { it.copy(routingAvailable = graph != null) }
+    }
+
+    private fun degrees(text: String?): Float? = text?.trim()?.toFloatOrNull()?.let { ((it % 360f) + 360f) % 360f }
+
+    private fun setCameras(list: List<SpeedCamera>) {
+        cameras = list
+        cameraWatch = graph?.let { g -> runCatching { CameraWatch(g, list) }.getOrNull() }
+        camerasVersion++
+    }
+
+    /** Cameras around a place, one per spot, for the map: lat, lon. */
+    fun camerasNear(lat: Double, lon: Double, radiusM: Double): List<Pair<Double, Double>> {
+        val out = ArrayList<Pair<Double, Double>>()
+        for (c in cameras) {
+            if (abs(c.lat - lat) > radiusM / 111_000 || distanceMeters(lat, lon, c.lat, c.lon) > radiusM) continue
+            if (out.none { distanceMeters(it.first, it.second, c.lat, c.lon) < 60 }) out += c.lat to c.lon
+        }
+        return out
+    }
+
+    /** Where the car was last, also from before the unit was switched off: lat, lon, or null. */
+    fun lastPlace(ctx: Context): DoubleArray? {
+        if (!lastLat.isNaN()) return doubleArrayOf(lastLat, lastLon)
+        val p = ctx.getSharedPreferences("mmi_nav", Context.MODE_PRIVATE).getString("last_place", null)?.split(',') ?: return null
+        val lat = p.getOrNull(0)?.toDoubleOrNull() ?: return null
+        val lon = p.getOrNull(1)?.toDoubleOrNull() ?: return null
+        return doubleArrayOf(lat, lon)
     }
 
     private fun userCameras(ctx: Context): List<SpeedCamera> =
         ctx.getSharedPreferences("mmi_nav", Context.MODE_PRIVATE).getString("user_cameras", "")!!
             .split(';').mapNotNull { entry ->
                 val p = entry.split(',')
-                if (p.size < 2) null else runCatching { SpeedCamera(p[0].toDouble(), p[1].toDouble(), p.getOrNull(2)?.toInt() ?: 0, true) }.getOrNull()
+                if (p.size < 2) null else runCatching { SpeedCamera(p[0].toDouble(), p[1].toDouble(), p.getOrNull(2)?.toInt() ?: 0, true, degrees(p.getOrNull(3))) }.getOrNull()
             }
 
     /** Saves a camera at the current position. */
@@ -191,10 +234,11 @@ object NavigationEngine {
         if (lastLat.isNaN()) return false
         val prefs = ctx.getSharedPreferences("mmi_nav", Context.MODE_PRIVATE)
         val limit = _state.value.speedLimit
-        val entry = "%.6f,%.6f,%d".format(Locale.US, lastLat, lastLon, limit)
+        val course = _state.value.course
+        val entry = "%.6f,%.6f,%d,%.0f".format(Locale.US, lastLat, lastLon, limit, course)
         val existing = prefs.getString("user_cameras", "")!!
         prefs.edit().putString("user_cameras", if (existing.isEmpty()) entry else "$existing;$entry").apply()
-        cameras = cameras + SpeedCamera(lastLat, lastLon, limit, true)
+        scope.launch(worker) { setCameras(cameras + SpeedCamera(lastLat, lastLon, limit, true, course)) }
         return true
     }
 
@@ -288,9 +332,13 @@ object NavigationEngine {
         return runCatching { p.plan(start, end, heading, cancelled = { request != mine }) }.getOrNull()
     }
 
-    private fun update(lat: Double, lon: Double, speedMps: Float) {
+    private fun update(fix: com.openlauncher.app.util.LocationData) {
+        val lat = fix.latitude
+        val lon = fix.longitude
+        val speedMps = fix.speedMps
         lastLat = lat
         lastLon = lon
+        val now = android.os.SystemClock.uptimeMillis()
         if (awaitingFix) {
             awaitingFix = false
             val dest = _state.value.destination
@@ -298,12 +346,6 @@ object NavigationEngine {
                 _state.update { it.copy(calculating = true) }
                 firstRoute(dest, null)
             }
-        }
-        var course = _state.value.course
-        if (courseLat.isNaN() || distanceMeters(courseLat, courseLon, lat, lon) > 8.0) {
-            if (!courseLat.isNaN()) course = bearing(courseLat, courseLon, lat, lon)
-            courseLat = lat
-            courseLon = lon
         }
         val speedKmh = speedMps * 3.6f
         val s = _state.value
@@ -313,13 +355,29 @@ object NavigationEngine {
         var remaining = s.remainingM
         var remainingS = s.remainingS
         var arrived = s.arrived
-        var limit = 0
         val route = s.route
+        var routeM = -1.0
+        var offset = Double.MAX_VALUE
+        var routeIndex = 0
+        if (route != null && !arrived) project(route, lat, lon).let { (i, along, off) -> routeIndex = i; routeM = along; offset = off }
+        if (route !== routeRoadsOf) {
+            routeRoadsOf = route
+            routeRoads = route?.pieces?.mapTo(HashSet()) { it.useg } ?: emptySet()
+        }
+        val roads = routeRoads
+        tracker.onFix(
+            now, lat, lon, speedMps.toDouble(), fix.courseDeg, fix.accuracy, graph,
+            onRoute = { it in roads }, routeM = if (offset < 40) routeM else -1.0,
+        )
+        val match = tracker.match
+        val course = tracker.pose(now)?.course ?: s.course
 
         if (route != null && !arrived) {
-            val (index, along, offset) = project(route, lat, lon)
-            progressIndex = index
-            if (offset > 50.0) offRouteFixes++ else offRouteFixes = 0
+            val along = routeM
+            progressIndex = routeIndex
+            // Off the route: away from it, or for some fixes surely on another road beside it.
+            val beside = match != null && match.fixes >= 3 && match.useg !in roads && offset > 18 && speedMps > 3
+            if (offset > 50.0 || beside) offRouteFixes++ else offRouteFixes = 0
             if (offRouteFixes >= 3 && !s.rerouting && android.os.SystemClock.elapsedRealtime() >= rerouteAfter) {
                 offRouteFixes = 0
                 reroute(course.takeIf { speedKmh > 5f })
@@ -330,7 +388,6 @@ object NavigationEngine {
             distNext = (next?.alongM ?: route.lengthM) - along
             remaining = (route.lengthM - along).coerceAtLeast(0.0)
             remainingS = (route.durationS - route.timeAt(along)).coerceAtLeast(0.0)
-            limit = route.pieceAtPoint(index)?.let { graph?.maxspeed(it.useg) } ?: 0
             // While a new route is being worked out, the old one's turns are not read out.
             if (next != null && mi >= 0 && !_state.value.rerouting) announce(mi, next, distNext, speedMps)
             if (remaining < 30.0) {
@@ -340,25 +397,28 @@ object NavigationEngine {
                     speak("You have arrived at your destination")
                 }
             }
-        } else {
-            val now = System.currentTimeMillis()
-            if (now - lastFreeSnap > 2000) {
-                lastFreeSnap = now
-                val g = graph
-                freeDriveLimit = g?.snap(lat, lon, course.takeIf { speedKmh > 5f }, 25.0)?.let { g.maxspeed(it.useg) } ?: 0
-            }
-            limit = freeDriveLimit
         }
 
-        val camera = if (cameraAlerts) nearestCameraAhead(lat, lon, course, speedKmh) else null
-        val overspeed = limit > 0 && speedKmh > limit + 4
-        if (overspeed && !s.overspeed && overspeedBeep) beep()
+        val limit = speedLimit(match)
+        if (match != null && match.useg != roadShown) {
+            roadShown = match.useg
+            roadName = graph?.names(match.useg)?.display ?: ""
+        }
+        val camera = if (cameraAlerts) cameraAhead(match, speedMps, now) else null
+        if (overspeedWatch.update(now, speedKmh, limit) && overspeedBeep) beep()
+        val overspeed = overspeedWatch.over
+
+        // For a map that is there at once the next time, before the first satellite.
+        if (now - savedPlaceAt > 20_000 && (savedLat.isNaN() || distanceMeters(savedLat, savedLon, lat, lon) > 15)) {
+            savedPlaceAt = now; savedLat = lat; savedLon = lon
+            context?.getSharedPreferences("mmi_nav", Context.MODE_PRIVATE)?.edit()?.putString("last_place", "%.6f,%.6f".format(Locale.US, lat, lon))?.apply()
+        }
 
         _state.update {
             it.copy(
             next = next, following = following, distanceToNextM = distNext, remainingM = remaining,
             remainingS = remainingS, arrived = arrived, speedLimit = limit, speedKmh = speedKmh,
-            overspeed = overspeed, camera = camera, course = course,
+            overspeed = overspeed, camera = camera, course = course, road = if (match != null) roadName else "",
             )
         }
     }
@@ -438,34 +498,31 @@ object NavigationEngine {
         else -> "${(m / 10.0).roundToInt() * 10} meters"
     }
 
-    private fun nearestCameraAhead(lat: Double, lon: Double, course: Float, speedKmh: Float): CameraAlert? {
-        if (speedKmh < 5f) return null
-        var best: CameraAlert? = null
-        var bestIndex = -1
-        cameras.forEachIndexed { i, c ->
-            if (abs(c.lat - lat) > 0.01 || abs(c.lon - lon) > 0.012) {
-                announcedCameras.remove(i)
-                return@forEachIndexed
-            }
-            val d = distanceMeters(lat, lon, c.lat, c.lon)
-            if (d > 1000) announcedCameras.remove(i)
-            if (d > 800 || angleDiff(bearing(lat, lon, c.lat, c.lon), course) > 40f) return@forEachIndexed
-            if (best == null || d < best!!.distanceM) {
-                best = CameraAlert(d, c.limit, c.user)
-                bestIndex = i
-            }
-        }
-        // One announcement at most: the nearest camera ahead, once, and not right after another.
-        val b = best
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (b != null && b.distanceM < 500 && now - lastCameraAlert > 8_000 && announcedCameras.add(bestIndex)) {
-            lastCameraAlert = now
-            beep()
-            speak(if (b.limit > 0) "Speed camera ahead. Limit ${b.limit}" else "Speed camera ahead")
-        }
-        return best
+    /** The limit of the road, once two fixes agree on it: no flicker at crossings and beside other roads. */
+    private fun speedLimit(match: CarTracker.Match?): Int {
+        val g = graph
+        val seen = if (match != null && g != null) g.maxspeed(match.useg) else 0
+        if (seen == limitSeen) limitSeenTimes++ else { limitSeen = seen; limitSeenTimes = 1 }
+        if (limitSeenTimes >= 2) limitShown = seen
+        return limitShown
     }
-    private var lastCameraAlert = 0L
+
+    /** The next camera on the road ahead (measured along the road), announced once per pass. */
+    private fun cameraAhead(match: CarTracker.Match?, speedMps: Float, now: Long): CameraAlert? {
+        announcedCameras.values.removeAll { now - it > 120_000 }
+        val watch = cameraWatch ?: return null
+        val path = tracker.path ?: return null
+        // The road must be certain: the same one for two fixes.
+        if (match == null || match.fixes < 2 || speedMps < 1.4f) return null
+        val found = watch.ahead(path, (speedMps * 14.0).coerceIn(300.0, 800.0)) ?: return null
+        val known = found.ids.any { it in announcedCameras }
+        for (id in found.ids) announcedCameras[id] = now
+        if (!known) {
+            beep()
+            speak(if (found.limit > 0) "Speed camera ahead. Limit ${found.limit}" else "Speed camera ahead")
+        }
+        return CameraAlert(found.distanceM, found.limit, found.user)
+    }
 
     private fun speak(text: String) {
         val t = tts ?: return

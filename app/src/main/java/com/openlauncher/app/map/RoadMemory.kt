@@ -20,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import java.io.DataInputStream
@@ -68,6 +69,8 @@ data class RoadStats(
 @OptIn(ExperimentalCoroutinesApi::class)
 object RoadMemory {
     private const val WARN_SCORE = 3.0f
+    private const val ONE_PASS = 1.6f
+    private const val SAME_PASS_NS = 60_000_000_000L
     private const val MERGE_M = 15.0
     private const val GPS_LAG_S = 0.5
     private const val CELL = 0.002 // ~200 m grid for lookups
@@ -129,7 +132,8 @@ object RoadMemory {
         scope.launch(worker) {
             load(File(ctx.filesDir, "road-memory.bin"))
             publishStats()
-            CarLocation.get(ctx).location.filterNotNull().collect {
+            // Satellite counts repeat the same position: only real fixes count.
+            CarLocation.get(ctx).location.filterNotNull().distinctUntilChangedBy { it.timestamp }.collect {
                 onFix(Fix(SystemClock.elapsedRealtimeNanos(), it.latitude, it.longitude, it.speedMps, it.accuracy, NavigationEngine.state.value.course))
             }
         }
@@ -458,14 +462,19 @@ object RoadMemory {
             existing.lat = (existing.lat * existing.weight + lat * w) / total
             existing.lon = (existing.lon * existing.weight + lon * w) / total
             existing.weight = total
-            existing.score = min(existing.score + confidence, 10f)
-            existing.hits = min(existing.hits + 1, 255)
+            // Several jolts within a minute are the same pass, and count once.
+            val again = existing.lastHitAt != 0L && at - existing.lastHitAt < SAME_PASS_NS && confidence < WARN_SCORE
+            if (!again) {
+                existing.score = min(existing.score + confidence, 10f)
+                existing.hits = min(existing.hits + 1, 255)
+            }
             existing.lastDay = today()
             if (type == HazardType.BUMP && confidence > 1.5f) existing.type = HazardType.BUMP
             index(existing)
             existing
         } else {
-            Spot(lat, lon, bearing, type, confidence, 1, 0, today(), w).also { spots += it; index(it) }
+            // One jolt alone never warns, however hard: only a second pass or the driver confirms it.
+            Spot(lat, lon, bearing, type, if (confidence >= WARN_SCORE + 1f) confidence else min(confidence, ONE_PASS), 1, 0, today(), w).also { spots += it; index(it) }
         }
         spot.lastHitAt = at
         lastTouched = spot
@@ -582,7 +591,11 @@ object RoadMemory {
     private fun load(file: File) {
         val now = today()
         // Spots not hit for ~4 months are dropped (the road was likely repaired).
-        read(file).filter { now - it.lastDay < 120 }.forEach { spots += it; index(it) }
+        read(file).filter { now - it.lastDay < 120 }.forEach {
+            // Kept from before one jolt alone stopped counting as confirmed.
+            if (it.hits <= 1 && it.score <= WARN_SCORE) it.score = min(it.score, ONE_PASS)
+            spots += it; index(it)
+        }
         publishStats()
         _version.value++
     }

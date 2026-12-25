@@ -1,8 +1,8 @@
 name: Egypt map data
 
-# Builds the offline map package for the MMI navigation: OpenMapTiles-schema
-# vector tiles (egypt.mbtiles) and the place-search index (egypt-search.db).
-# Copy both files to a USB stick and import them from the Navigation page.
+# Builds the offline map package for the MMI navigation: the ready-to-draw map
+# (egypt-map.mmt), roads for guidance (egypt-routing.graph), search and cameras.
+# The app downloads them; they can also be copied to a USB stick.
 on:
   workflow_dispatch:
   push:
@@ -62,6 +62,14 @@ jobs:
             --output=egypt.mbtiles --force
           ls -la egypt.mbtiles
 
+      # What the app's map shows: the same tiles, cut and triangulated in advance so that
+      # the A133 only has to draw them.
+      - name: Build the ready-to-draw map
+        run: |
+          pip install --quiet numpy mapbox_earcut mapbox-vector-tile
+          python tools/map/build_draw_tiles.py egypt.mbtiles egypt-map.mmt
+          ls -la egypt-map.mmt
+
       - name: Build search index
         run: |
           pip install --quiet osmium
@@ -105,7 +113,7 @@ jobs:
           name: egypt-map-data
           retention-days: 7
           path: |
-            egypt.mbtiles
+            egypt-map.mmt
             egypt-search.db
             egypt-safety.db
             egypt-routing.graph
@@ -121,6 +129,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # Fingerprints the app checks after downloading each map file.
-          sha256sum egypt-safety.db egypt-routing.graph egypt-search.db egypt.mbtiles > maps.sha256
-          gh release upload maps-egypt egypt-safety.db egypt-routing.graph egypt-search.db egypt.mbtiles --clobber
+          sha256sum egypt-safety.db egypt-routing.graph egypt-search.db egypt-map.mmt > maps.sha256
+          gh release upload maps-egypt egypt-safety.db egypt-routing.graph egypt-search.db egypt-map.mmt --clobber
           gh release upload maps-egypt maps.sha256 --clobber

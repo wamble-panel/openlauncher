@@ -38,8 +38,7 @@ data class InstallState(
  */
 object MapInstaller {
     /** The four package files, smallest first so the quick ones land early. */
-    // The map is drawn from the road network, so the large tile file isn't needed.
-    val FILES = listOf("egypt-safety.db", "egypt-routing.graph", "egypt-search.db")
+    val FILES = listOf("egypt-safety.db", "egypt-search.db", "egypt-routing.graph", "egypt-map.mmt")
     private const val RELEASE_URL = "https://github.com/wamble-panel/openlauncher/releases/download/maps-egypt/"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

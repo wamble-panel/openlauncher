@@ -35,4 +35,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ls -la maps
-          gh release upload maps-egypt maps/egypt-safety.db maps/egypt-routing.graph maps/egypt-search.db maps/egypt.mbtiles --clobber
+          gh release upload maps-egypt maps/egypt-safety.db maps/egypt-routing.graph maps/egypt-search.db maps/egypt-map.mmt --clobber
+          (cd maps && sha256sum egypt-safety.db egypt-routing.graph egypt-search.db egypt-map.mmt) > maps.sha256
+          gh release upload maps-egypt maps.sha256 --clobber

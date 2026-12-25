@@ -143,6 +143,7 @@ object CarCore {
         CarBus.handbrakeWired(m.what, b)?.let { handbrakeWired = it }
         CarInfoLink.direct { now ->
             CarBus.decode(m.what, m.arg1, m.arg2, b, now, handbrakeWired)?.also {
+                if (m.what == CarBus.SPEED) it.speedKmh?.let { v -> LiveSpeed.heard(v) }
                 if (m.what == CarBus.SPEED && (it.speedKmh != null || it.rpm != null)) infoHeard = true
                 if (m.what == CarBus.VOLTAGE && _data.value.voltage == null) it.voltage?.let { v -> CarWarnings.reading(WarningRules.Kind.BATTERY, v) }
             }

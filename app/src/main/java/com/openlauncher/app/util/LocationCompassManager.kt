@@ -21,7 +21,9 @@ data class LocationData(
     val speedMps: Float = 0f,
     val satellitesVisible: Int = -1,
     val satellitesUsed: Int = -1,
-    val timestamp: Long = 0L
+    val timestamp: Long = 0L,
+    /** Driving direction from the receiver itself, NaN when it does not know. */
+    val courseDeg: Float = Float.NaN,
 )
 
 class LocationCompassManager(context: Context) {
@@ -100,7 +102,8 @@ class LocationCompassManager(context: Context) {
                 speedMps  = parkedAsZero(loc),
                 satellitesVisible = satellitesVisible,
                 satellitesUsed = satellitesUsed,
-                timestamp = loc.time
+                timestamp = loc.time,
+                courseDeg = if (loc.hasBearing() && (loc.bearing != 0f || loc.speed > 3f)) loc.bearing else Float.NaN,
             )
 
             // 1. If GPS has a hardware-computed bearing, use it (works offline)

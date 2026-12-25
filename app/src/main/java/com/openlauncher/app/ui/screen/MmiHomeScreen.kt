@@ -565,15 +565,14 @@ private fun HazardBanner(modifier: Modifier) {
 
 /**
  * Speed camera ahead, on any page: camera icon, distance counting down and the limit
- * sign, red when you are faster than the limit. A chime plays when it appears.
+ * sign, red when you are faster than the limit.
  */
 @Composable
 private fun CameraBanner(modifier: Modifier) {
     val nav by NavigationEngine.state.collectAsStateWithLifecycle()
     val metric by CarPrefs.get(LocalContext.current).metric.collectAsStateWithLifecycle()
     val cam = nav.camera
-    val shown = cam != null
-    LaunchedEffect(shown) { if (shown) com.openlauncher.app.util.UiSound.open() }
+    val shown = cam != null // the guidance has beeped already
     androidx.compose.animation.AnimatedVisibility(
         visible = shown, modifier = modifier,
         enter = fadeIn(tween(200)), exit = fadeOut(tween(300)),

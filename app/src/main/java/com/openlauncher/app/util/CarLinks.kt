@@ -49,7 +49,7 @@ object CarInfoLink {
                     12 -> if (data.readInt() != 0) set { it.copy(indicator = -1) } else set { if (it.indicator == -1) it.copy(indicator = 0) else it }
                     13 -> if (data.readInt() != 0) set { it.copy(indicator = 1) } else set { if (it.indicator == 1) it.copy(indicator = 0) else it }
                     14 -> if (data.readInt() != 0) set { it.copy(indicator = 2) } else set { if (it.indicator == 2) it.copy(indicator = 0) else it }
-                    15 -> data.readInt().let { v -> set { it.copy(speedKmh = v) } }
+                    15 -> data.readInt().let { v -> LiveSpeed.heard(v); set { it.copy(speedKmh = v) } }
                     16 -> data.readInt().let { v -> set { it.copy(rpm = v) } }
                     18 -> data.readFloat().let { v -> set { it.copy(outsideC = v) } }
                     60 -> data.readInt().let { v -> set { it.copy(steering = v) } }

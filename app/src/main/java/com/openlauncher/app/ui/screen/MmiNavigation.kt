@@ -1,9 +1,5 @@
 package com.openlauncher.app.ui.screen
 
-import android.graphics.Bitmap
-import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Paint
-import android.graphics.Path as AndroidPath
 import android.net.Uri
 import android.content.Intent
 import android.os.Build
@@ -20,12 +16,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
@@ -43,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -51,15 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openlauncher.app.map.Destinations
-import com.openlauncher.app.map.ManeuverType
 import com.openlauncher.app.map.MapData
-import com.openlauncher.app.map.NavState
 import com.openlauncher.app.map.NavigationEngine
 import com.openlauncher.app.map.Place
 import com.openlauncher.app.map.PlaceSearch
@@ -68,14 +52,7 @@ import com.openlauncher.app.map.formatDistance
 import com.openlauncher.app.util.LocationData
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.openlauncher.app.map.HazardType
-import com.openlauncher.app.map.RoadMemory
-import com.openlauncher.app.map.RetroMapView
-import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private enum class NavScreen { MAP, DESTINATION, SEARCH, POI, LIST, DETAILS, IMPORT }
 
@@ -99,8 +76,7 @@ private val POI_CATEGORIES = listOf(
 )
 
 /**
- * MMI navigation: fast flat offline map (roads and route, drawn by OpenGL),
- * Select destination grid, intelligent search with an on-screen EN/AR keyboard,
+ * MMI navigation: offline map (see NavMap), Select destination grid, intelligent search with an on-screen EN/AR keyboard,
  * points of interest, favourites and recent destinations.
  */
 @Composable
@@ -117,7 +93,7 @@ internal fun MmiNavigationPage(location: LocationData?, metric: Boolean, onOpenP
     var listReturn by remember { mutableStateOf(NavScreen.DESTINATION) }
     val scope = rememberCoroutineScope()
     var mapGeneration by remember { mutableIntStateOf(0) }
-    // The old map-tile file is no longer used (the map is drawn from the roads): free its space.
+    // The first map-tile file is no longer used (the map has its own, ready to draw): free its space.
     LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { MapData.tiles(context).delete() } } }
 
     BackHandler(enabled = screen != NavScreen.MAP && (screen != NavScreen.IMPORT || installed)) {
@@ -149,9 +125,9 @@ internal fun MmiNavigationPage(location: LocationData?, metric: Boolean, onOpenP
                 here = here,
                 nav = nav,
                 metric = metric,
-                altitude = location?.altitude,
                 onOpenDestination = { screen = NavScreen.DESTINATION },
                 onSearch = { screen = NavScreen.SEARCH },
+                onPick = { openDetails(it, NavScreen.MAP) },
                 onOpenPage = onOpenPage,
                 onEnd = { NavigationEngine.stop() },
             )
@@ -228,330 +204,6 @@ internal fun MmiNavigationPage(location: LocationData?, metric: Boolean, onOpenP
     }
 }
 
-// ── Map ──────────────────────────────────────────────────────────────────────
-
-@Composable
-private fun NavMap(
-    // False while a full-screen panel covers the map: it stops drawing until shown again.
-    active: Boolean,
-    here: LatLng?,
-    nav: NavState,
-    metric: Boolean,
-    altitude: Double?,
-    onOpenDestination: () -> Unit,
-    onSearch: () -> Unit,
-    onOpenPage: (String) -> Unit,
-    onEnd: () -> Unit,
-) {
-    val context = LocalContext.current
-    // North-up or heading-up is remembered across visits and restarts.
-    val navPrefs = remember { context.getSharedPreferences("mmi_nav", android.content.Context.MODE_PRIVATE) }
-    var northUp by remember { mutableStateOf(navPrefs.getBoolean("north_up", false)) }
-    var markMenu by remember { mutableStateOf(false) }
-    var following by remember { mutableStateOf(true) }
-    var toast by remember { mutableStateOf<String?>(null) }
-    val course = nav.course
-    val destination = nav.destination
-    val route = nav.route
-
-    LaunchedEffect(toast) {
-        if (toast != null) {
-            delay(2200)
-            toast = null
-        }
-    }
-
-    // The map: flat roads drawn by OpenGL on its own thread (see RetroMapView).
-    val map = remember { RetroMapView(context) }
-    map.onPan = { following = false }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, map) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> map.onResume()
-                Lifecycle.Event.ON_PAUSE -> map.onPause()
-                else -> Unit
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            map.onPause()
-        }
-    }
-
-    // Closer in town, further out at speed; the zoom buttons step from there.
-    val zoomBand = when {
-        nav.speedKmh > 90f -> 0
-        nav.speedKmh > 50f -> 1
-        else -> 2
-    }
-    var zoomOffset by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(zoomBand, zoomOffset) {
-        map.spanMeters = listOf(1600.0, 1100.0, 750.0)[zoomBand] * Math.pow(1.6, -zoomOffset.toDouble())
-        map.wake()
-    }
-    LaunchedEffect(following, northUp) {
-        map.northUp = northUp
-        if (following) map.recenter() else map.following = false
-    }
-    // Starting guidance always brings the camera back onto the car.
-    LaunchedEffect(route != null, destination) { if (route != null) following = true }
-    LaunchedEffect(here, course, nav.speedKmh) {
-        val pos = here ?: return@LaunchedEffect
-        map.setFix(pos.latitude, pos.longitude, nav.speedKmh / 3.6, course)
-    }
-    // Road route from the offline router; a direct line when there is none yet.
-    val directFrom = if (route == null) here else null
-    LaunchedEffect(route, destination, directFrom) {
-        map.setRoute(route, destination, directFrom?.let { doubleArrayOf(it.latitude, it.longitude) })
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { map }, update = { it.active = active }, modifier = Modifier.fillMaxSize())
-
-        // Panels from the design: flat black boxes with thin fading outlines, floating on the map.
-        val panel = Modifier.background(Color(0xF0000000)).border(1.5.dp, Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0xCCFFFFFF))), RectangleShape)
-        val divider: @Composable () -> Unit = { Box(Modifier.width(1.5.dp).height(36.dp).background(Color(0x99FFFFFF))) }
-
-        // Performance readout (temporary, while the map is being rebuilt): also written to the
-        // car check-up log every 10 s so a drive shows where any lag comes from.
-        var perf by remember { mutableStateOf("") }
-        LaunchedEffect(map) {
-            var n = 0
-            while (true) {
-                delay(1000)
-                perf = map.stats
-                if (++n % 10 == 0 && perf.isNotEmpty()) com.openlauncher.app.util.TwBridge.log("MAP $perf · ${nav.speedKmh.roundToInt()} km/h")
-            }
-        }
-        if (perf.isNotEmpty()) {
-            Text(
-                perf, color = Color(0xFF8A8A8A), fontFamily = MmiFont, fontSize = 13.sp,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
-            )
-        }
-
-        // Top left: back to where you came from (home).
-        Box(
-            Modifier.align(Alignment.TopStart).padding(start = 20.dp, top = 24.dp).size(76.dp, 63.dp).then(panel).pressable { onOpenPage("home") },
-            contentAlignment = Alignment.Center,
-        ) { MmiLineIcon(MmiLine.RETURN, Color.White, Modifier.size(38.dp)) }
-
-        // Next turn (arrow | distance and street), under the back box.
-        if (destination != null) {
-            val next = nav.next
-            Row(
-                Modifier.align(Alignment.TopStart).padding(start = 20.dp, top = 100.dp).width(456.dp).height(127.dp).then(panel),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val type = when { nav.arrived -> ManeuverType.ARRIVE; next != null -> next.type; else -> ManeuverType.STRAIGHT }
-                Box(Modifier.width(124.dp), contentAlignment = Alignment.Center) {
-                    if (route != null || nav.calculating) ManeuverGlyph(type, next?.exit ?: 0, Color.White, Modifier.size(78.dp))
-                    else MmiLineIcon(MmiLine.NAV_ARROW, Color.White, Modifier.size(60.dp))
-                }
-                Box(Modifier.width(1.5.dp).height(72.dp).background(Color(0x99FFFFFF)))
-                Column(Modifier.padding(horizontal = 24.dp)) {
-                    val status = when {
-                        nav.rerouting -> "Recalculating…"
-                        nav.calculating -> "Calculating route…"
-                        else -> nav.message
-                    }
-                    when {
-                        nav.arrived -> Text("Arrived", color = Color.White, fontFamily = MmiFont, fontSize = 46.sp)
-                        next != null -> Text(formatDistance(nav.distanceToNextM, metric), color = Color.White, fontFamily = MmiFont, fontSize = 46.sp)
-                        else -> Text(here?.let { formatDistance(distanceMeters(it.latitude, it.longitude, destination.lat, destination.lon), metric) } ?: "--", color = Color.White, fontFamily = MmiFont, fontSize = 46.sp)
-                    }
-                    Text(
-                        status ?: next?.text ?: destination.title,
-                        color = Color.White, fontFamily = MmiFont, fontSize = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        // Top centre: home grid | search.
-        Row(
-            Modifier.align(Alignment.TopStart).padding(start = 498.dp, top = 24.dp).width(324.dp).height(63.dp).then(panel),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(80.dp).fillMaxHeight().pressable { onOpenPage("home") }, contentAlignment = Alignment.Center) {
-                MmiLineIcon(MmiLine.GRID, Color.White, Modifier.size(38.dp))
-            }
-            divider()
-            Row(Modifier.weight(1f).fillMaxHeight().pressable(onSearch).padding(start = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-                MmiLineIcon(MmiLine.SEARCH, Color.White, Modifier.size(34.dp))
-                Spacer(Modifier.width(16.dp))
-                Text("Search", color = Color(0xFFD0D0D0), fontFamily = MmiFont, fontSize = 26.sp)
-            }
-        }
-
-        nav.camera?.let { cam ->
-            Row(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp)
-                    .clip(RoundedCornerShape(4.dp)).background(Color(0xE6B71C1C)).padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MmiLineIcon(MmiLine.CAMERA, Color.White, Modifier.size(28.dp))
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    (if (cam.user) "Marked camera" else "Speed camera") + "  " + formatDistance(cam.distanceM, metric),
-                    color = Color.White, fontFamily = MmiFont, fontSize = 20.sp,
-                )
-                if (cam.limit > 0) {
-                    Spacer(Modifier.width(12.dp))
-                    SpeedLimitSign(cam.limit, Modifier.size(44.dp))
-                }
-            }
-        }
-
-        // Top right: clock | north-up | settings.
-        Row(
-            Modifier.align(Alignment.TopEnd).padding(end = 13.dp, top = 24.dp).width(244.dp).height(63.dp).then(panel),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.weight(1.3f), contentAlignment = Alignment.Center) { NavClock() }
-            divider()
-            Box(
-                Modifier.weight(0.8f).fillMaxHeight().pressable {
-                    northUp = !northUp
-                    navPrefs.edit().putBoolean("north_up", northUp).apply()
-                    following = true
-                },
-                contentAlignment = Alignment.Center,
-            ) { Text(if (northUp) "N" else "↑", color = Color.White, fontFamily = MmiFont, fontSize = 28.sp) }
-            divider()
-            Box(Modifier.weight(0.9f).fillMaxHeight().pressable { onOpenPage("settings") }, contentAlignment = Alignment.Center) {
-                MmiLineIcon(MmiLine.GEAR, Color.White, Modifier.size(36.dp))
-            }
-        }
-
-        // Right edge: round + / − / locate / menu.
-        Column(
-            Modifier.align(Alignment.TopEnd).padding(end = 22.dp, top = 202.dp),
-            verticalArrangement = Arrangement.spacedBy(13.dp),
-        ) {
-            RoundMapButton(MmiLine.PLUS) { zoomOffset = (zoomOffset + 1f).coerceAtMost(3f) }
-            RoundMapButton(MmiLine.MINUS) { zoomOffset = (zoomOffset - 1f).coerceAtLeast(-4f) }
-            RoundMapButton(MmiLine.LOCATE, highlighted = !following) { following = true }
-            RoundMapButton(MmiLine.MENU, highlighted = markMenu) { markMenu = !markMenu }
-        }
-
-        // Mark a bump / pothole here, or confirm the last detected jolt.
-        if (markMenu) {
-            Column(
-                Modifier.align(Alignment.CenterEnd).padding(end = 72.dp).width(230.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val done = { msg: String -> toast = msg; markMenu = false }
-                ChromePill(if (nav.voiceOn) "Voice: on" else "Voice: off", {
-                    NavigationEngine.setVoice(!nav.voiceOn)
-                }, if (nav.voiceOn) MmiLine.SPEAKER else MmiLine.MUTE, Modifier.fillMaxWidth())
-                ChromePill("Speed camera here", {
-                    done(if (NavigationEngine.markCamera()) "Camera saved at this spot" else "No GPS fix yet")
-                }, MmiLine.CAMERA, Modifier.fillMaxWidth())
-                ChromePill("Speed bump here", {
-                    done(if (RoadMemory.markHere(HazardType.BUMP)) "Speed bump saved" else "No GPS fix yet")
-                }, MmiLine.BUMP, Modifier.fillMaxWidth())
-                ChromePill("Pothole here", {
-                    done(if (RoadMemory.markHere(HazardType.POTHOLE)) "Pothole saved" else "No GPS fix yet")
-                }, MmiLine.BUMP, Modifier.fillMaxWidth())
-                ChromePill("That jolt was real", {
-                    done(if (RoadMemory.confirmLast()) "Confirmed — thanks" else "No jolt detected yet")
-                }, MmiLine.STAR, Modifier.fillMaxWidth())
-            }
-        }
-
-        // Bottom left: arrival | distance | time left | End.
-        if (destination != null) {
-            val remaining = if (route != null) nav.remainingM
-            else here?.let { distanceMeters(it.latitude, it.longitude, destination.lat, destination.lon) }
-            val seconds = if (route != null) nav.remainingS else null
-            Row(
-                Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 36.dp).height(87.dp).then(panel).padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Arrive " + (seconds?.let { formatEta(it) } ?: "--:--"), color = Color.White, fontFamily = MmiFont, fontSize = 29.sp, modifier = Modifier.padding(horizontal = 14.dp))
-                divider()
-                Text(remaining?.let { formatDistance(it, metric) } ?: "--", color = Color.White, fontFamily = MmiFont, fontSize = 29.sp, modifier = Modifier.padding(horizontal = 24.dp))
-                divider()
-                Text(seconds?.let { formatDuration(it) } ?: "--", color = Color.White, fontFamily = MmiFont, fontSize = 29.sp, modifier = Modifier.padding(horizontal = 24.dp))
-                divider()
-                Spacer(Modifier.width(24.dp))
-                Box(
-                    Modifier.size(width = 98.dp, height = 62.dp).border(1.5.dp, Color(0xCCFFFFFF), RectangleShape).pressable(onEnd),
-                    contentAlignment = Alignment.Center,
-                ) { Text("End", color = Color.White, fontFamily = MmiFont, fontSize = 29.sp) }
-            }
-        }
-
-        // Bottom right: speed limit and speed.
-        if (here != null) {
-            Row(
-                Modifier.align(Alignment.BottomEnd).padding(end = 21.dp, bottom = 36.dp).width(if (nav.speedLimit > 0) 247.dp else 190.dp).height(87.dp).then(panel).padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (nav.speedLimit > 0) {
-                    SpeedLimitSign(nav.speedLimit, Modifier.size(68.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                val speed = if (metric) nav.speedKmh else nav.speedKmh / 1.609f
-                Text("${speed.roundToInt()}", color = if (nav.overspeed) Color(0xFFFF5252) else Color.White, fontFamily = MmiFont, fontSize = 42.sp)
-                Spacer(Modifier.width(6.dp))
-                Text(if (metric) "km/h" else "mph", color = Color.White, fontFamily = MmiFont, fontSize = 24.sp, modifier = Modifier.padding(top = 10.dp))
-            }
-        }
-
-        if (here == null) {
-            Text(
-                "Waiting for GPS…", color = MmiInk, fontFamily = MmiFont, fontSize = 15.sp,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp).mmiPanel().padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-        }
-        toast?.let {
-            Text(
-                it, color = MmiInk, fontFamily = MmiFont, fontSize = 16.sp,
-                modifier = Modifier.align(Alignment.Center).mmiPanel().padding(horizontal = 18.dp, vertical = 10.dp),
-            )
-        }
-    }
-}
-
-private val RAIL = listOf(
-    "home" to MmiLine.HOME,
-    "radio" to MmiLine.ANTENNA,
-    "music" to MmiLine.NOTE,
-    "phone" to MmiLine.CALL,
-    "nav" to MmiLine.NAV_ARROW,
-)
-
-/** Round map button from the design: black disc, thin white ring, white glyph. */
-@Composable
-private fun RoundMapButton(kind: MmiLine, highlighted: Boolean = false, onClick: () -> Unit) {
-    Box(
-        Modifier.size(74.dp).clip(CircleShape).background(Color(0xF0000000))
-            .border(if (highlighted) 2.5.dp else 1.5.dp, if (highlighted) Color.White else Color(0xBBFFFFFF), CircleShape)
-            .pressable(onClick),
-        contentAlignment = Alignment.Center,
-    ) { MmiLineIcon(kind, Color.White, Modifier.size(40.dp)) }
-}
-
-@Composable
-private fun NavClock() {
-    val context = LocalContext.current
-    val clock24 by com.openlauncher.app.data.CarPrefs.get(context).clock24.collectAsStateWithLifecycle()
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            value = System.currentTimeMillis()
-            delay(60_000 - value % 60_000)
-        }
-    }
-    val fmt = remember(clock24) { java.text.SimpleDateFormat(if (clock24) "HH:mm" else "h:mm a", java.util.Locale.getDefault()) }
-    Text(
-        fmt.format(java.util.Date(now)), color = Color.White, fontFamily = MmiFont, fontSize = 28.sp,
-    )
-}
-
 // ── Panels ───────────────────────────────────────────────────────────────────
 
 @Composable
@@ -575,17 +227,13 @@ private fun NavPanel(subtitle: String, onBack: () -> Unit, content: @Composable 
 @Composable
 private fun NavTile(label: String, icon: MmiLine, modifier: Modifier, onClick: () -> Unit) {
     Column(
-        modifier.height(118.dp).pressable(onClick)
-            .clip(RoundedCornerShape(3.dp))
-            .background(Brush.verticalGradient(listOf(Color(0xFF111316), Color(0xFF16191D))))
-            .border(1.dp, Brush.verticalGradient(listOf(Color(0xFF2A2E34), Color(0xFFB8BEC6))), RoundedCornerShape(3.dp))
-            .padding(10.dp),
+        modifier.height(150.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xFF1A212A)).pressable(onClick).padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        MmiLineIcon(icon, MmiInk, Modifier.size(36.dp))
-        Spacer(Modifier.height(10.dp))
-        Text(label, color = MmiInk, fontFamily = MmiFont, fontSize = 16.sp, maxLines = 2)
+        MmiLineIcon(icon, Color(0xFF2F9BFF), Modifier.size(44.dp))
+        Spacer(Modifier.height(12.dp))
+        Text(label, color = MmiInk, fontFamily = MmiFont, fontSize = 20.sp, maxLines = 2)
     }
 }
 
@@ -644,14 +292,14 @@ private fun PlaceList(items: List<Place>, here: LatLng?, metric: Boolean, onPick
 @Composable
 private fun PlaceRow(place: Place, here: LatLng?, metric: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(64.dp).pressable(onClick).padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().height(76.dp).pressable(onClick).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MmiLineIcon(if (place.kind.startsWith("street")) MmiLine.FLAG else MmiLine.PIN, MmiDim, Modifier.size(22.dp))
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
-            Text(place.title, color = MmiInk, fontFamily = MmiFont, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(place.subtitle, color = MmiDim, fontFamily = MmiFont, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(place.title, color = MmiInk, fontFamily = MmiFont, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(place.subtitle, color = MmiDim, fontFamily = MmiFont, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (here != null) {
             Text(
@@ -808,7 +456,7 @@ private fun MmiKeyboard(onKey: (String) -> Unit, onBackspace: () -> Unit, onClos
     var arabic by remember { mutableStateOf(false) }
     val rows = if (arabic) KEYS_AR else KEYS_EN
     Column(
-        modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFF07080A)).padding(8.dp),
+        modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xFF10151C)).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         rows.forEachIndexed { index, row ->
@@ -823,9 +471,9 @@ private fun MmiKeyboard(onKey: (String) -> Unit, onBackspace: () -> Unit, onClos
             Key(Modifier.weight(1f), onClick = { onKey("-") }) { KeyText("-") }
             Key(Modifier.weight(5f), onClick = { onKey(" ") }) { KeyText(if (arabic) "مسافة" else "space") }
             Box(
-                Modifier.weight(2f).height(42.dp).pressable(onGo)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Brush.verticalGradient(listOf(Color(0xFF1C8FB8), Color(0xFF136585)))),
+                Modifier.weight(2f).height(50.dp).pressable(onGo)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF2F9BFF)),
                 contentAlignment = Alignment.Center,
             ) { Text(if (arabic) "بحث" else "GO", color = Color.White, fontFamily = MmiFont, fontSize = 18.sp) }
         }
@@ -835,10 +483,9 @@ private fun MmiKeyboard(onKey: (String) -> Unit, onBackspace: () -> Unit, onClos
 @Composable
 private fun Key(modifier: Modifier, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) {
     Box(
-        modifier.height(42.dp).pressable(onClick)
-            .clip(RoundedCornerShape(3.dp))
-            .background(Color(0xFF15171A))
-            .border(1.dp, Color(0xFF2A2E34), RoundedCornerShape(3.dp)),
+        modifier.height(50.dp).pressable(onClick)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1F2730)),
         contentAlignment = Alignment.Center,
         content = content,
     )
@@ -886,7 +533,7 @@ private fun ImportPanel(onBack: (() -> Unit)?, onDone: () -> Unit) {
             refresh++
             NavigationEngine.reloadData()
             if (ok && MapData.isInstalled(context)) onDone()
-            else pickError = "Select at least egypt.mbtiles and egypt-search.db."
+            else pickError = "Select at least egypt-routing.graph and egypt-search.db."
         }
     }
 
@@ -904,6 +551,7 @@ private fun ImportPanel(onBack: (() -> Unit)?, onDone: () -> Unit) {
         key(refresh) {
             Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                 listOf(
+                    "Map" to MapData.picture(context),
                     "Roads & turn-by-turn" to MapData.routing(context),
                     "Search" to MapData.search(context),
                     "Speed limits & cameras" to MapData.safety(context),
@@ -945,7 +593,7 @@ private fun ImportPanel(onBack: (() -> Unit)?, onDone: () -> Unit) {
                     Text("Download", color = MmiCyan, fontFamily = MmiFont, fontSize = 14.sp, letterSpacing = 2.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Turn on your phone's hotspot and connect this screen to it, then tap Download. About 470 MB, once — after that everything works without internet.",
+                        "Turn on your phone's hotspot and connect this screen to it, then tap Download. About 240 MB, once. After that everything works without internet.",
                         color = MmiInk, fontFamily = MmiFont, fontSize = 17.sp,
                     )
                     Spacer(Modifier.weight(1f))
@@ -985,7 +633,7 @@ private fun ImportPanel(onBack: (() -> Unit)?, onDone: () -> Unit) {
                             }
                         }
                         else -> {
-                            Text("Found ${found.size} of 4 map files:", color = MmiInk, fontFamily = MmiFont, fontSize = 17.sp)
+                            Text("Found ${found.size} of ${MapInstaller.FILES.size} map files:", color = MmiInk, fontFamily = MmiFont, fontSize = 17.sp)
                             found.forEach { (name, file) ->
                                 Text("$name · ${file.length() shr 20} MB", color = MmiDim, fontFamily = MmiFont, fontSize = 15.sp, maxLines = 1)
                             }

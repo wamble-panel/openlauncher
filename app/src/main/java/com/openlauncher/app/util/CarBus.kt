@@ -126,3 +126,14 @@ object ClimateBus {
         )
     }
 }
+
+/** The car's own speed with the time it came, for the map: many times a second and without satellites. */
+object LiveSpeed {
+    @Volatile private var kmh = 0
+    @Volatile private var at = 0L
+
+    fun heard(speedKmh: Int, now: Long = System.nanoTime()) { kmh = speedKmh; at = now }
+
+    /** Metres a second, or null when nothing came for a second and a half. */
+    fun mps(now: Long = System.nanoTime()): Double? = if (at != 0L && now - at < 1_500_000_000L) kmh / 3.6 else null
+}
