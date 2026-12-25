@@ -49,6 +49,30 @@ object Climate {
         _state.value = if (now > settledAt && next != _state.value) next.copy(changedAt = now) else next
     }
 
+    /** The car sends its climate in the plain form: MMI can do without the vendor's climate app. */
+    fun heard(c: Context) = c.getSharedPreferences("mmi_car", Context.MODE_PRIVATE).getBoolean("climate_heard", false)
+    private var carSettledAt = 0L
+
+    /** Climate straight from the car (1289). The vendor's app, while it is there, comes first. */
+    fun onCar(b: ByteArray) {
+        val a = ClimateBus.decode(b) ?: return
+        if (!::app.isInitialized) return
+        if (!heard(app)) {
+            prefs().edit().putBoolean("climate_heard", true).apply()
+            TwBridge.log("Climate: the car sends it in the plain form")
+        }
+        if (controller != null) return
+        // The first one is how things stand, not a change.
+        if (carSettledAt == 0L) { carSettledAt = System.currentTimeMillis() + 3000; settledAt = carSettledAt }
+        update {
+            it.copy(
+                on = a.on, left = a.left, right = a.right, leftLo = a.leftLo, leftHi = a.leftHi, rightLo = a.rightLo, rightHi = a.rightHi,
+                fan = a.fan, airflow = a.airflow, ac = a.ac, auto = a.auto, dual = a.dual, recirculation = a.recirculation,
+                frontDefrost = a.frontDefrost, rearDefrost = a.rearDefrost,
+            )
+        }
+    }
+
     private fun vendorPopupOpened() {
         if (!replaceVendorPopup()) return
         // Close the vendor's own climate window; MMI shows its pop-up instead.

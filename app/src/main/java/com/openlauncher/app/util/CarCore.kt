@@ -54,6 +54,9 @@ object CarCore {
     // The sound chip's settings and the firmware text that says which chip it is.
     private val SOUND_IDS = shortArrayOf(SoundChip.AUDIO.toShort(), SoundChip.VERSION.toShort())
 
+    // Speed, lights, battery, … and climate, as the vendor's car info and climate apps open them.
+    private val INFO_IDS = (CarBus.IDS + ClimateBus.STATE + ClimateBus.FITTED).map { it.toShort() }.toShortArray()
+
     /** What the tuner reports: the real frequency, RDS name and text, seek / stereo state, its presets. */
     data class RadioState(
         val am: Boolean = false,
@@ -94,10 +97,13 @@ object CarCore {
         runCatching {
             val cls = Class.forName("android.tw.john.TWUtil")
             val util = cls.getConstructor().newInstance()
-            // Everything first; if the library refuses, without the sound chip, then the original set.
-            var opened = cls.getMethod("open", ShortArray::class.java).invoke(util, IDS + RADIO_IDS + SOUND_IDS) as Int
-            if (opened != 0) opened = cls.getMethod("open", ShortArray::class.java).invoke(util, IDS + RADIO_IDS) as Int
-            if (opened != 0) opened = cls.getMethod("open", ShortArray::class.java).invoke(util, IDS) as Int
+            // Everything first; if the library refuses, with less and less, down to the original set.
+            val open = cls.getMethod("open", ShortArray::class.java)
+            var opened = -1
+            for (ids in listOf(IDS + RADIO_IDS + SOUND_IDS + INFO_IDS, IDS + RADIO_IDS + SOUND_IDS, IDS + RADIO_IDS, IDS)) {
+                opened = open.invoke(util, ids) as Int
+                if (opened == 0) break
+            }
             if (opened != 0) { status = "Car library refused (open $opened)"; return }
             val handler = object : Handler(Looper.getMainLooper()) {
                 override fun handleMessage(m: Message) = runCatching { onMessage(m) }.let { }
@@ -108,10 +114,38 @@ object CarCore {
             _active.value = true
             status = "Connected"
             TwBridge.log("CarCore: connected to the car library")
+            askInfo()
         }.onFailure { e ->
             val cause = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
             status = "Blocked: ${cause.javaClass.simpleName}"
             TwBridge.log("CarCore: car library not usable ($cause)")
+        }
+    }
+
+    /** The values that are otherwise only sent when they change. */
+    private fun askInfo() {
+        for (id in intArrayOf(CarBus.CONFIG, CarBus.LIGHTS, ClimateBus.FITTED, ClimateBus.STATE, CarBus.OUTSIDE)) write(id, 255)
+        write(CarBus.SPEED, 0, 0)
+        // Trip values and total distance from the CAN box, as the vendor's file for this car asks them.
+        main.postDelayed({ if (CarProfile.gmFrames) canBoxWrite(0x90, byteArrayOf(0x4A, 0)) }, 1500)
+        main.postDelayed({ if (CarProfile.gmFrames) canBoxWrite(0x90, byteArrayOf(0x7D, 4)) }, 1800)
+    }
+
+    /** Speed and engine speed all the time, or only now and then. */
+    fun streamSpeed(on: Boolean) = write(CarBus.SPEED, if (on) 3 else 0, 0)
+
+    private var handbrakeWired = false
+    /** Speed or engine speed has come straight from the car: the vendor's Car Info Service is not needed for them. */
+    @Volatile var infoHeard = false
+        private set
+
+    private fun info(m: Message, b: ByteArray?) {
+        CarBus.handbrakeWired(m.what, b)?.let { handbrakeWired = it }
+        CarInfoLink.direct { now ->
+            CarBus.decode(m.what, m.arg1, m.arg2, b, now, handbrakeWired)?.also {
+                if (m.what == CarBus.SPEED && (it.speedKmh != null || it.rpm != null)) infoHeard = true
+                if (m.what == CarBus.VOLTAGE && _data.value.voltage == null) it.voltage?.let { v -> CarWarnings.reading(WarningRules.Kind.BATTERY, v) }
+            }
         }
     }
 
@@ -182,7 +216,13 @@ object CarCore {
 
     private fun onMessage(m: Message) {
         val b = m.obj as? ByteArray
-        val kind = (m.what.toLong() shl 32) or (m.arg1.toLong() and 0xFFFFFFFFL)
+        // Speed carries its value in arg1; the CAN box's 0x4A and 0x7D hold several pages each.
+        val sub = when {
+            m.what == CarBus.SPEED -> 0L
+            m.what == CANBOX && (m.arg1 == 0x4A || m.arg1 == 0x7D) && b != null && b.isNotEmpty() -> (m.arg1 or (u(b, 0) shl 8)).toLong()
+            else -> m.arg1.toLong() and 0xFFFFFFFFL
+        }
+        val kind = (m.what.toLong() shl 32) or sub
         if (m.what == KEY) {
             // Every button press is logged (capped), so each panel button's code can be mapped.
             val key = CarKey(m.arg2, m.arg1, System.currentTimeMillis())
@@ -217,6 +257,8 @@ object CarCore {
             RADIO_TEXT -> (m.obj as? String)?.trim()?.let { t -> _radio.value = _radio.value.copy(text = t.takeIf { it.isNotEmpty() }) }
             RADIO_RDS -> _radio.value = _radio.value.copy(pty = m.arg2)
             RADIO_CMD -> radioCommand(m.arg1)
+            ClimateBus.STATE -> if (b != null) Climate.onCar(b)
+            in CarBus.IDS -> info(m, b)
             REVERSE -> TwBridge.onReverseFromCore(m.arg1 != 0)
         }
     }
@@ -262,6 +304,7 @@ object CarCore {
                 update { it.copy(doors = CarProfile.mapDoors(doors), doorsHeard = true) }
             }
             0x14, 0x38 -> GmDoors.decode(id, b)?.let { d -> update { it.copy(doors = CarProfile.mapDoors(d), doorsHeard = true) } }
+            0x7D -> CarBus.odometer(b)?.let { km -> CarInfoLink.direct { it.copy(odometer = km.toFloat()) } }
             0x68 -> if (b.size >= 3) update {
                 it.copy(speedKmh = u(b, 0).takeIf { s -> s != 255 }, rangeKm = be16(b, 1).takeIf { r -> r != 0xFFFF } ?: it.rangeKm)
             }.also { CarWarnings.reading(WarningRules.Kind.RANGE, _data.value.rangeKm?.toFloat()) }

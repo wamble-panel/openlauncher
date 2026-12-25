@@ -928,9 +928,9 @@ private val VIDEO_PACKAGES = listOf("org.videolan.vlc", "com.mxtech.videoplayer.
 
 private fun Context.openVideo(apps: List<AppInfo>, onLaunchPackage: (String) -> Unit) {
     if (VIDEO_PACKAGES.any { launchPackage(it) }) return
-    val video = apps.findByLabel("video", "movie")
+    val video = apps.filter { it.packageName != "com.tw.video" }.findByLabel("video", "movie")
     if (video != null) onLaunchPackage(video.packageName)
-    else launchFirst(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
+    else com.openlauncher.app.MmiVideoActivity.start(this)
 }
 
 private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {

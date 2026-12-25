@@ -297,6 +297,7 @@ class MmiFlutterActivity : FlutterActivity() {
                         )
                         result.success(ok)
                     }
+                    "usbVideo" -> { MmiVideoActivity.start(this); result.success(null) }
                     "aux" -> {
                         result.success(car.launch("pkg:com.tw.auxin") || runCatching {
                             startActivity(Intent().setClassName("com.tw.auxin", "com.tw.auxin.AuxInActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
@@ -501,7 +502,8 @@ class MmiFlutterActivity : FlutterActivity() {
         val launched = when (key) {
             "browser" -> car.launch("browser")
             "weather" -> car.launch("weather")
-            "video" -> car.launch("video")
+            // A video app of your own (YouTube, VLC…) first; else MMI's player, not the unit's.
+            "video" -> { if (!car.launchVideoApp()) MmiVideoActivity.start(this); true }
             // Phone Link: CarPlay / Android Auto (the unit's ZLink engine, no vendor screens first).
             "phonelink" -> com.openlauncher.app.util.PhoneLink.open(this) || car.launch("pkg:" + (packageManager.getInstalledApplications(0)
                 .firstOrNull { a -> listOf("zlink", "carlink", "autokit", "easyconnect", "phonelink").any { a.packageName.contains(it, true) } }?.packageName ?: ""))

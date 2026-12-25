@@ -58,7 +58,13 @@ object CarAppsExport {
     /** Loose files: the per-car data names CarInfoService uses for this car. */
     private val EXTRA_FILES = listOf(
         "/system/etc/CarServiceTheme.apk",
+        "/system_tw/etc/CarServiceTheme.apk",
         "/sdcard/.ResourcePicture/Apk/CarServiceTheme.apk",
+        // How this car's climate messages are laid out, and which car the unit is set to.
+        "/system/etc/AirConditionTheme.apk",
+        "/system_tw/etc/AirConditionTheme.apk",
+        "/sdcard/.ResourcePicture/Apk/AirConditionTheme.apk",
+        "/sdcard/.CarChoose",
         // The system side of the car library and the knob / key handling.
         "/system/framework/framework.jar",
         "/system/framework/services.jar",

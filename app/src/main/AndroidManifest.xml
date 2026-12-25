@@ -120,6 +120,14 @@
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustNothing" />
 
+        <!-- Videos on the USB stick / SD card. -->
+        <activity
+            android:name=".MmiVideoActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

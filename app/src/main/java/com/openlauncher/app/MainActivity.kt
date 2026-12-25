@@ -245,7 +245,7 @@ class MainActivity : ComponentActivity() {
  * font size either. On a 1280 × 800 mdpi screen nothing changes.
  */
 @androidx.compose.runtime.Composable
-private fun MmiScale(content: @androidx.compose.runtime.Composable () -> Unit) {
+internal fun MmiScale(content: @androidx.compose.runtime.Composable () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scale = remember(context) {
         val m = android.util.DisplayMetrics()

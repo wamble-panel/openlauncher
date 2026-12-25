@@ -101,7 +101,7 @@ const _ar = <String, String>{
   'Clock': 'الساعة', 'Gallery': 'المعرض', 'Maps': 'الخرائط', 'Store': 'المتجر', 'Notes': 'الملاحظات', 'Recorder': 'المسجّل',
   // Media.
   'Now playing': 'قيد التشغيل', 'Nothing is playing': 'لا يوجد تشغيل حالياً', 'Choose a source to start music.': 'اختر مصدراً لتشغيل الموسيقى.',
-  'Playing': 'قيد التشغيل', 'Paused': 'متوقف مؤقتاً', 'AUX input': 'مدخل AUX', 'USB music': 'موسيقى USB',
+  'Playing': 'قيد التشغيل', 'Paused': 'متوقف مؤقتاً', 'AUX input': 'مدخل AUX', 'USB music': 'موسيقى USB', 'USB video': 'فيديو USB',
   'Songs': 'الأغاني', 'Albums': 'الألبومات', 'Artists': 'الفنانون', 'Folders': 'المجلدات',
   'Looking for music…': 'جارٍ البحث عن الموسيقى…', 'No music found on USB or SD card.': 'لم يتم العثور على موسيقى في USB أو بطاقة SD.',
   'Look again': 'البحث مجدداً', 'Play / pause': 'تشغيل / إيقاف مؤقت', 'Next track': 'المقطع التالي', 'Previous track': 'المقطع السابق',

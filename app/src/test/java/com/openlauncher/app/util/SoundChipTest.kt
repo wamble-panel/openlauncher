@@ -94,4 +94,40 @@ class SoundChipTest {
         r.c.setCurve(FloatArray(10).also { it[9] = 6f })
         assertTrue(r.sent.size in 1..8)
     }
+
+    // The Astra's own report, from its log.
+    private val astra = byteArrayOf(0, 7, 7, 7, 7, 2, 5, 11, 2, 0, 1, 6, 6, 5, 3, 0, 2, 2, 4, 6, 6, 6, 5)
+
+    @Test fun twelveBandChipTakesTheCurveAndGivesItBack() {
+        val r = Rig(); r.c.type = 3
+        r.c.onState(astra)
+        r.c.setCurve(FloatArray(10).also { it[0] = 12f; it[1] = 12f; it[9] = -4f })
+        assertTrue(r.sent.isEmpty())
+        assertTrue(r.c.enable())
+        assertEquals(listOf(0 to 0), r.sent.map { it.first to it.second })
+        r.sent.clear()
+        r.c.onState(astra)
+        assertTrue(r.c.on)
+        assertTrue(r.sent.all { it.third == null && (it.first == 0 || it.first in 11..22) && it.second in 0..14 })
+        assertEquals(13, r.sent.first { it.first == 11 }.second)
+        assertEquals(7, r.sent.first { it.first == 16 }.second)
+        assertEquals(5, r.sent.first { it.first == 22 }.second)
+        r.sent.clear()
+        r.c.disable()
+        assertEquals((11..22).map { it to astra[it].toInt() } + (0 to 0), r.sent.map { it.first to it.second })
+    }
+
+    @Test fun twelveBandChipIsLeftAloneWhenTheReportLooksOdd() {
+        val r = Rig(); r.c.type = 3
+        r.c.onState(astra.copyOf(12)); r.c.onState(astra.copyOf().also { it[15] = 40 })
+        assertFalse(r.c.enable())
+        assertTrue(r.sent.isEmpty())
+    }
+
+    @Test fun readsTheRealBalanceAndFader() {
+        assertEquals(5 to 11, Amplifier.reported(astra, 3))
+        assertNull(Amplifier.reported(astra, 7))
+        assertNull(Amplifier.reported(astra.copyOf(7), 3))
+        assertEquals(9 to 4, Amplifier.reported(report(1).copyOf(52).also { it[42] = 9; it[43] = 4 }, 6))
+    }
 }

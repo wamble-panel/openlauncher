@@ -21,27 +21,8 @@ object CarInfoLink {
     private const val SERVICE = "com.tw.carinfoservice.CarServiceAidl"
     private const val CALLBACK = "com.tw.carinfoservice.CarServiceCallBack"
 
-    data class Info(
-        val speedKmh: Int? = null,
-        val rpm: Int? = null,
-        val voltage: Float? = null,
-        val outsideC: Float? = null,
-        val steering: Int? = null,
-        val handbrake: Boolean? = null,
-        val headlights: Boolean? = null,
-        /** -1 left, 1 right, 2 hazard, 0 off. */
-        val indicator: Int = 0,
-        val odometer: Float? = null,
-        val range: Float? = null,
-        val avgFuel: Float? = null,
-        val instantFuel: Float? = null,
-        /** FL, FR, RL, RR as the car reports them, with [tyreUnit]. */
-        val tyres: List<Float?> = listOf(null, null, null, null),
-        val tyreUnit: String? = null,
-    )
-
-    private val _info = MutableStateFlow(Info())
-    val info: StateFlow<Info> = _info
+    private val _info = MutableStateFlow(CarInfo())
+    val info: StateFlow<CarInfo> = _info
     @Volatile var connected = false
         private set
     private var service: IBinder? = null
@@ -65,8 +46,8 @@ object CarInfoLink {
                     }
                     2 -> data.readInt().let { v -> set { it.copy(headlights = v != 0) } }
                     11 -> data.readInt().let { v -> set { it.copy(handbrake = v != 0) } }
-                    12 -> if (data.readInt() != 0) set { it.copy(indicator = 1) } else set { if (it.indicator == 1) it.copy(indicator = 0) else it }
-                    13 -> if (data.readInt() != 0) set { it.copy(indicator = -1) } else set { if (it.indicator == -1) it.copy(indicator = 0) else it }
+                    12 -> if (data.readInt() != 0) set { it.copy(indicator = -1) } else set { if (it.indicator == -1) it.copy(indicator = 0) else it }
+                    13 -> if (data.readInt() != 0) set { it.copy(indicator = 1) } else set { if (it.indicator == 1) it.copy(indicator = 0) else it }
                     14 -> if (data.readInt() != 0) set { it.copy(indicator = 2) } else set { if (it.indicator == 2) it.copy(indicator = 0) else it }
                     15 -> data.readInt().let { v -> set { it.copy(speedKmh = v) } }
                     16 -> data.readInt().let { v -> set { it.copy(rpm = v) } }
@@ -94,7 +75,10 @@ object CarInfoLink {
         }
     }
 
-    private fun set(change: (Info) -> Info) { _info.value = change(_info.value) }
+    private fun set(change: (CarInfo) -> CarInfo) = synchronized(this) { _info.value = change(_info.value) }
+
+    /** What MMI heard from the car itself; the same values the vendor service passes on. */
+    internal fun direct(change: (CarInfo) -> CarInfo?) = synchronized(this) { change(_info.value)?.let { _info.value = it } }
 
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder) {
@@ -138,7 +122,8 @@ object CarInfoLink {
     fun stream(on: Boolean) {
         if (streaming == on) return
         streaming = on
-        call(if (on) 47 else 46)
+        // Without the vendor service MMI asks the car itself, the same way.
+        if (!call(if (on) 47 else 46)) CarCore.streamSpeed(on)
     }
 
     fun start(context: Context) {
@@ -149,7 +134,10 @@ object CarInfoLink {
                 conn, Context.BIND_AUTO_CREATE,
             )
         }.getOrDefault(false)
-        if (!bound) TwBridge.log("CarInfoLink: Car Info Service not available")
+        if (!bound) {
+            TwBridge.log("CarInfoLink: Car Info Service not there, MMI reads the car itself")
+            CarCore.streamSpeed(streaming)
+        }
     }
 }
 
@@ -211,8 +199,8 @@ object VendorCommand {
 /**
  * Balance, fader, subwoofer and loudness on the unit's amplifier (MCU message 257).
  * Index pairs depend on the sound chip: Rohm uses 42 / 43, every other chip 6 / 7
- * (range 0..18, 9 = centre). MMI keeps its own copy of the values, because the
- * amplifier cannot be read back without the car library.
+ * (range 0..18, 9 = centre). MMI keeps its own copy of the values, corrected whenever
+ * the chip reports what is really set.
  */
 object Amplifier {
     private const val AUDIO = 257
@@ -232,6 +220,29 @@ object Amplifier {
     fun balance(c: Context) = prefs(c).getInt("balance", 9)
     fun fader(c: Context) = prefs(c).getInt("fader", 9)
 
+    private var sentAt = -10_000L
+
+    /** Where the chip's report holds fader and balance, or null for a chip MMI cannot read. */
+    internal fun reported(b: ByteArray, type: Int?): Pair<Int, Int>? {
+        val at = when (type) { RohmEq.ROHM -> 42; TwelveBandEq.TYPE -> 6; else -> return null }
+        if (b.size < at + 2) return null
+        val f = b[at].toInt()
+        val x = b[at + 1].toInt()
+        return if (f in 0..18 && x in 0..18) f to x else null
+    }
+
+    /** The chip's own report: what is really set, also when another app set it. */
+    fun heard(b: ByteArray, type: Int?) {
+        val c = app ?: return
+        // A report from before MMI's own change must not undo it on the screen.
+        if (android.os.SystemClock.elapsedRealtime() - sentAt < 1500) return
+        val (f, x) = reported(b, type) ?: return
+        if (f != fader(c) || x != balance(c)) prefs(c).edit().putInt("balance", x).putInt("fader", f).apply()
+    }
+
+    private var app: Context? = null
+    fun init(c: Context) { app = c.applicationContext }
+
     private fun send(index: Int, value: Int): Boolean =
         CarCore.write(AUDIO, index, value) || VendorCommand.twdata(AUDIO, index, value)
 
@@ -240,6 +251,7 @@ object Amplifier {
         val bx = x.coerceIn(0, 18)
         val fy = y.coerceIn(0, 18)
         prefs(c).edit().putInt("balance", bx).putInt("fader", fy).apply()
+        sentAt = android.os.SystemClock.elapsedRealtime()
         val rohm = chip(c) == "rohm"
         val a = send(if (rohm) 43 else 7, bx)
         val b = send(if (rohm) 42 else 6, fy)

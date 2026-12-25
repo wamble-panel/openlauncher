@@ -9,10 +9,10 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
 |---|---|---|
 | `com.tw.radio` + theme | Tuner screen. Process always kept running; once opened it answers the car's radio commands (40449) on every page | Whole radio over the same messages (1025, 1026, 1028, 1029). The car service has its own "hide radio" function for this app |
 | `com.tw.music` + theme | USB music | USB page |
-| `com.tw.eq` | Equaliser for the sound chip, preset pop-ups | Software equaliser. The Astra unit's chip is type 3, which MMI does not drive |
+| `com.tw.eq` | Equaliser for the sound chip, preset pop-ups | Software equaliser, or the sound chip itself (types 3 and 6); balance and fader read back from the chip. Type 3, the Astra's, not tried yet |
 | `com.dofun.dofunweather.main` | Weather | Weather page |
 | `com.dofun.carassistant.car` | Shows Car Info Service data | Car pages read the same service |
-| `com.tw.video` + theme | USB video | No player of its own yet: any video app |
+| `com.tw.video` + theme | USB video | `MmiVideoActivity`: USB and SD videos, picture hidden while driving |
 | `com.dofun.market` | App shop | Not needed |
 | `com.tw.keypad` | Teaches steering keys wired to the unit (messages 258-260, 1539, 1541) | The Astra's keys come over the CAN box; MMI maps those itself |
 
@@ -21,7 +21,8 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
 | App | What MMI needs |
 |---|---|
 | `com.tw.bt` | **Built, not tried in the car.** `BtLink` / `BtModel`, see "Bluetooth module" below |
-| `com.tw.ac` | MMI already shows its climate data and pop-up through the app's service. To drop the app, MMI needs this car's climate frames; none are in the logs so far |
+| `com.tw.ac` | MMI shows its climate data and pop-up through the app's service. How the messages are laid out for this car is in a separate file, `AirConditionTheme.apk` (`assets`), which the move-over button now collects. For some cars the unit sends climate in one plain form (1289), which MMI reads by itself; whether the Astra is one is not known |
+| `com.tw.carinfoservice` | **Built, not tried in the car.** `CarBus` reads the same messages, see "Car data" below. MMI offers the switch only after it has heard the speed from the car itself |
 | `com.tw.auxin` | AUX input: source request plus the video decoder (`tp2850` / `tp9930`) channel |
 
 ## Must stay
@@ -30,7 +31,7 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
 |---|---|
 | `com.tw.service` | The heart of the unit: power on and off with the ignition, volume, sources, **the reverse camera picture**, sleep. Runs with system rights MMI cannot have as an ordinary app |
 | `com.tw.service.xt`, `com.tw.core`, `com.tw.coreservice`, `com.tw.net` | Relay, start-up and authorisation services around it |
-| `com.tw.car`, `com.tw.carinfoservice`, `com.tw.carchoose` | Decode the CAN box for the chosen car. Always running, small. MMI reads part of the CAN box itself |
+| `com.tw.car`, `com.tw.carchoose` | Settings for the chosen car. Always running, small. MMI reads part of the CAN box itself |
 | `com.dofun.carsetting` | Started by the car service at every boot to load the unit's settings |
 | `com.tw.reverse` | Mirror camera screens and the parking radar service; not the reverse picture |
 | `com.zjinnova.zlink` | CarPlay and Android Auto. Licensed engine; cannot be rebuilt |
@@ -43,6 +44,32 @@ is copied into MMI. "Not tried" means read in the app, not seen working from MMI
   partitions, so it runs with full rights. They send it in two forms, `(3, 0, text)` and `(1, 0, text)`. MMI's
   "Unit command test" tries both with a harmless command first. Not tried in the car yet.
 - MMI uses `pm disable-user`, which `pm enable` undoes.
+
+## Car data without the vendor service
+
+The unit sends these in one form for every car; `com.tw.carinfoservice` only passes them on.
+
+| Message | Meaning |
+|---|---|
+| 267 | Unit settings; byte 1 not 0 = the handbrake wire is in use |
+| 516 | arg1 1 = lights on |
+| 517 | arg1 1 = handbrake on |
+| 524 | arg1 0 off, 1 right, 2 left, 3 hazard |
+| 1286 or 34054 | Steering: position and maximum, two bytes each, low byte first |
+| 1288 | Byte 1 = outside temperature, signed |
+| 1291 | arg1 = speed x 100, arg2 = engine speed; 65535 = no value. Write (3, 0) to get it all the time, (0, 0) now and then |
+| 1292 | arg1 0: battery in 1/100 V, two bytes, high byte first; top bit = no value |
+| 1289 | Climate, plain form: byte 0 bits 7 on, 6 A/C, 5 recirculation, 3 auto, 2 dual; byte 1 bits 7 up, 6 face, 5 down, 3-0 fan; bytes 2 and 3 left and right (0 LO, 47 HI, else 13.5 + n x 0.5); byte 4 bits 7 front, 6 rear defrost, 0 Fahrenheit. The bits for up, face and down follow the box maker's usual order, not the app's code |
+
+For this car the service's own file also asks the CAN box (1281, id 0x90) for `4A 00` and `7D 04`. Page 4 of frame
+0x7D is the total distance: three bytes, low byte first. Not seen in a log yet.
+
+## Sound chip type 3
+
+Message 257, 23 bytes: 0 = mode (0 hand-set, 1-8 presets), 6 = fader, 7 = balance (0..18), 11-22 = twelve levels
+(0..14, 7 = flat) at 60, 80, 100, 120, 500 Hz, 1, 1.5, 2, 7.5, 10, 12 and 15 kHz. Written one by one as
+(257, index, value). What one step is worth is not written anywhere; MMI takes 2 dB. The Astra's report in the log of
+25 Dec 2026 has this form.
 
 ## Bluetooth module
 

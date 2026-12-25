@@ -239,6 +239,12 @@ internal class FlutterBridge(private val activity: MmiFlutterActivity) {
         return runCatching { activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
     }
 
+    /** A video app the owner installed; the unit's own player does not count. */
+    fun launchVideoApp(): Boolean {
+        val own = appFor("video", installed().filter { it.pkg != "com.tw.video" && it.pkg != "com.tw.video.theme" }) ?: return false
+        return launch("pkg:" + own.pkg)
+    }
+
     // ── Calls ────────────────────────────────────────────────────────────────
 
     fun calls(): Map<String, Any?> {
@@ -647,7 +653,7 @@ internal object VendorApps {
         Row("com.dofun.variety", "Vendor home screen", "safe", "MMI is the home screen"),
         Row("com.dofun.carassistant.car", "CarMate", "safe", "MMI Car information reads the same service"),
         Row("com.dofun.dofunweather.main", "Weather", "safe", "MMI Weather"),
-        Row("com.tw.video", "Video", "safe", "Use any video app from Apps"),
+        Row("com.tw.video", "Video", "test", "MMI plays videos from USB (Media, Source); play one first"),
         Row("com.dofun.market", "DoFun store", "safe", "Only after ZLink is installed and sent to the developer"),
         Row("com.tw.radio", "Radio", "test", "MMI is the whole radio. Off, it can no longer change the station with the knob"),
         Row("com.tw.radio.theme", "Radio theme", "test", "Pictures for the vendor radio; goes with it"),
@@ -659,12 +665,12 @@ internal object VendorApps {
         Row("com.tw.service.xt", "XT service", "keep", "Command relay MMI uses (amplifier)"),
         Row("com.tw.core", "TW core", "keep", "Car link; part of the system"),
         Row("com.tw.coreservice", "TD service", "keep", "Car link; part of the system"),
-        Row("com.tw.carinfoservice", "Car Info Service", "keep", "Speed, rpm, lights for MMI"),
+        Row("com.tw.carinfoservice", "Car Info Service", "keep", "Speed, rpm, lights for MMI, until MMI has heard them from the car itself"),
         Row("com.tw.car", "Car settings (CAN)", "keep", "Decodes the Astra's CAN box"),
         Row("com.tw.carchoose", "Car choose", "keep", "Holds the car choice service other apps ask"),
         Row("com.tw.keypad", "Steering wheel", "test", "Setup tool for learning keys; check the steering keys after disabling"),
         Row("com.tw.reverse", "Mirror camera (stream media)", "keep", "Also starts the parking radar; the reverse picture itself is TW service"),
-        Row("com.tw.ac", "Air conditioning", "keep", "Climate pop-up and outside temperature"),
+        Row("com.tw.ac", "Air conditioning", "keep", "Climate pop-up. MMI can do it only if this car sends climate in the plain form"),
         Row("com.dofun.carsetting", "Unit settings", "keep", "Loads the unit's settings at every start"),
         Row("com.tw.auxin", "AUX", "keep", "Needed only if you use the AUX input"),
         Row("com.tw.dvr", "Dash cam", "keep", "Needed only with a dash cam"),
@@ -679,20 +685,28 @@ internal object VendorApps {
         if (pkg == com.openlauncher.app.util.BtLink.PKG) {
             return if (on) com.openlauncher.app.util.BtLink.giveBack("asked by the driver") else com.openlauncher.app.util.BtLink.takeOver(c)
         }
-        val done = (on || row.status != "keep") && com.openlauncher.app.util.UnitCommand.switchApp(c, pkg, on)
+        val done = (on || row.status != "keep" || proven(c, pkg)) && com.openlauncher.app.util.UnitCommand.switchApp(c, pkg, on)
         // MMI answers the car's radio buttons itself from the moment the original radio is off.
         if (done && pkg == "com.tw.radio") com.openlauncher.app.util.CarCore.vendorRadioPresent = on
         return done
+    }
+
+    /** In this very car MMI has received what the app is kept for. */
+    private fun proven(c: Context, pkg: String) = when (pkg) {
+        com.openlauncher.app.util.BtLink.PKG -> com.openlauncher.app.util.BtLink.tested(c)
+        "com.tw.carinfoservice" -> com.openlauncher.app.util.CarCore.infoHeard
+        "com.tw.ac" -> com.openlauncher.app.util.Climate.heard(c)
+        else -> false
     }
 
     fun list(c: Context): Map<String, Any?> = mapOf(
         "canSwitch" to com.openlauncher.app.util.UnitCommand.canSwitchApps(c),
         "apps" to ROWS.mapNotNull { r ->
         val info = runCatching { c.packageManager.getApplicationInfo(r.pkg, 0) }.getOrNull() ?: return@mapNotNull null
-        val bt = r.pkg == com.openlauncher.app.util.BtLink.PKG && com.openlauncher.app.util.BtLink.tested(c)
+        val proven = proven(c, r.pkg)
         val spare = r.status == "safe" && com.openlauncher.app.util.UnitCommand.isSpareHome(c, r.pkg)
         mapOf(
-            "pkg" to r.pkg, "name" to r.name, "status" to if (spare) "keep" else if (bt) "test" else r.status,
+            "pkg" to r.pkg, "name" to r.name, "status" to if (spare) "keep" else if (proven) "test" else r.status,
             "note" to if (spare) "The only other home screen: needed if MMI ever fails" else r.note, "enabled" to info.enabled,
         )
     })

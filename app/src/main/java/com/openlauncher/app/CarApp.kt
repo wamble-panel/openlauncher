@@ -34,6 +34,7 @@ class CarApp : Application() {
             // MMI's own link to the car library (switches itself off if not allowed).
             com.openlauncher.app.util.CarCore.start()
             com.openlauncher.app.util.BtLink.init(this)
+            com.openlauncher.app.util.Amplifier.init(this)
             com.openlauncher.app.util.SoundChip.init(this)
             com.openlauncher.app.util.TripLog.start(this)
             com.openlauncher.app.util.CarCore.vendorRadioPresent = vendorEnabled("com.tw.radio")

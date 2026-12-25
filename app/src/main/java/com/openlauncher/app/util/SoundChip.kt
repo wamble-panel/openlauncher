@@ -13,12 +13,72 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** One setting for the sound chip: index, value and, on the Rohm, the band's filter. */
+class ChipWrite(val index: Int, val value: Int, val filter: ByteArray? = null)
+
+/** What a sound chip reports about itself. */
+abstract class ChipState(protected val b: ByteArray) {
+    val mode get() = b[0].toInt()
+    abstract val custom: Boolean
+    open val rate get() = 48000
+    fun text() = b.joinToString(",")
+}
+
+/** How one kind of sound chip is read and set. */
+interface ChipModel {
+    /** The mode that plays the hand-set curve. */
+    val customMode: Int
+    /** Null when it does not look like this chip's report: then MMI must not touch the chip. */
+    fun parse(b: ByteArray): ChipState?
+    /** The level of each band, 0 = flat, for MMI's ten-band curve. */
+    fun levels(g: FloatArray, now: ChipState): IntArray
+    fun band(b: Int, level: Int, now: ChipState, first: Boolean): List<ChipWrite>
+    /** The hand-set curve as it was. */
+    fun back(old: ChipState, now: ChipState): List<ChipWrite>
+    fun fromText(s: String): ChipState? = runCatching { parse(s.split(",").map { it.toByte() }.toByteArray()) }.getOrNull()
+
+    companion object {
+        fun of(type: Int?): ChipModel? = when (type) { RohmEq.ROHM -> RohmEq; TwelveBandEq.TYPE -> TwelveBandEq; else -> null }
+    }
+}
+
+/**
+ * Sound chip type 3, the one in the Astra's unit: twelve levels at index 11-22 (0..14,
+ * 7 = flat), no filter numbers. Mode 0 plays them, modes 1-8 are the vendor's presets.
+ * What one step is worth is not written anywhere; 2 dB is usual for this family of chips.
+ */
+object TwelveBandEq : ChipModel {
+    const val TYPE = 3
+    const val BANDS = 12
+    const val FLAT = 7
+    const val STEP_DB = 2f
+    private const val FIRST = 11
+    /** The vendor's own presets never go further than this. */
+    private const val MAX_UP = 6
+    private const val MAX_DOWN = 6
+    val CENTRES = intArrayOf(60, 80, 100, 120, 500, 1000, 1500, 2000, 7500, 10000, 12000, 15000)
+
+    class State(b: ByteArray) : ChipState(b) {
+        fun level(band: Int) = b[FIRST + band].toInt()
+        override val custom get() = mode == 0
+    }
+
+    override val customMode = 0
+    override fun parse(b: ByteArray): State? = b.takeIf {
+        it.size >= 23 && it[0] in 0..8 && it[6] in 0..18 && it[7] in 0..18 && (11..22).all { i -> it[i] in 0..14 }
+    }?.let { State(it.copyOf(23)) }
+    override fun levels(g: FloatArray, now: ChipState) =
+        IntArray(BANDS) { (RohmEq.curveAt(g, CENTRES[it].toDouble()) / STEP_DB).roundToInt().coerceIn(-MAX_DOWN, MAX_UP) }
+    override fun band(b: Int, level: Int, now: ChipState, first: Boolean) = listOf(ChipWrite(FIRST + b, FLAT + level))
+    override fun back(old: ChipState, now: ChipState) = (0 until BANDS).map { ChipWrite(FIRST + it, (old as State).level(it)) }
+}
+
 /**
  * The Rohm sound chip's 16-band equaliser, with the vendor EQ app's filter maths:
  * per band a level (0..28, 14 = flat, 1 dB steps) and five filter numbers. Everything
  * the speakers play goes through it, the FM radio too.
  */
-object RohmEq {
+object RohmEq : ChipModel {
     const val BANDS = 16
     const val FLAT = 14
     const val MAX_DB = 12
@@ -81,22 +141,27 @@ object RohmEq {
     }
 
     /** The chip's own report (message 257): mode, levels, widths (Q x 10), sample rate. */
-    class State(private val b: ByteArray) {
-        val mode get() = b[0].toInt()
+    class State(b: ByteArray) : ChipState(b) {
         fun level(band: Int) = b[1 + band].toInt()
         fun width(band: Int) = b[17 + band].toInt()
-        val rate get() = if (b[33].toInt() == 0) 44100 else 48000
+        override val rate get() = if (b[33].toInt() == 0) 44100 else 48000
         /** Modes under 6 are the hand-set curve, the others the vendor's presets. */
-        val custom get() = mode < 6
-        fun text() = b.take(34).joinToString(",")
+        override val custom get() = mode < 6
+    }
 
-        companion object {
-            /** Null when it does not look like a Rohm report: then MMI must not touch the chip. */
-            fun parse(b: ByteArray): State? = b.takeIf {
-                it.size >= 34 && it[0] in 0..20 && (1..16).all { i -> it[i] in 0..28 } && (17..32).all { i -> it[i] in 1..100 } && it[33] in 0..1
-            }?.let { State(it.copyOf(34)) }
-
-            fun fromText(s: String): State? = runCatching { parse(s.split(",").map { it.toByte() }.toByteArray()) }.getOrNull()
+    override val customMode = 1
+    override fun parse(b: ByteArray): State? = b.takeIf {
+        it.size >= 34 && it[0] in 0..20 && (1..16).all { i -> it[i] in 0..28 } && (17..32).all { i -> it[i] in 1..100 } && it[33] in 0..1
+    }?.let { State(it.copyOf(34)) }
+    override fun levels(g: FloatArray, now: ChipState) = fit(g, now.rate)
+    override fun band(b: Int, level: Int, now: ChipState, first: Boolean) = listOfNotNull(
+        ChipWrite(b + 1, FLAT + level, bytes(now.rate, level.toDouble(), Q, CENTRES[b])),
+        if (first) ChipWrite(b + 17, (Q * 10).roundToInt()) else null,
+    )
+    override fun back(old: ChipState, now: ChipState): List<ChipWrite> = (old as State).let { o ->
+        (0 until BANDS).flatMap { b ->
+            val db = (o.level(b) - FLAT).toDouble()
+            listOf(ChipWrite(b + 1, o.level(b), bytes(now.rate, db, o.width(b) / 10.0, CENTRES[b])), ChipWrite(b + 17, o.width(b)))
         }
     }
 
@@ -108,7 +173,7 @@ object RohmEq {
 
 /**
  * Hands the equaliser over to the sound chip and back. Before anything is written, the
- * chip must be a Rohm, have reported its settings, and answer when switched to its
+ * chip must be a kind MMI knows, have reported its settings, and answer when switched to its
  * hand-set curve. Its levels and widths are saved first, and written back when switched off.
  * The chip does not report the exact frequency of each band, so those come back as the middle
  * one of the vendor app's three: a hand-set vendor curve may return slightly different.
@@ -124,7 +189,8 @@ class ChipControl(
     enum class Phase { OFF, WAITING, ON }
 
     var type: Int? = null
-    var state: RohmEq.State? = null
+    private val model get() = ChipModel.of(type)
+    var state: ChipState? = null
         private set
     var phase = Phase.OFF
         private set
@@ -132,15 +198,14 @@ class ChipControl(
     private var curve = FloatArray(10)
     private var sent: IntArray? = null
 
-    val usable get() = type == RohmEq.ROHM && state != null
+    val usable get() = model != null && state != null
     /** The chip does the equalising (or will as soon as it reports after a restart). */
     val on get() = phase == Phase.ON
 
     fun onState(b: ByteArray) {
-        val s = RohmEq.State.parse(b) ?: return
+        val s = model?.parse(b) ?: return
         val rateChanged = state?.rate.let { it != null && it != s.rate }
         state = s
-        if (type != RohmEq.ROHM) return
         when {
             phase == Phase.WAITING && s.custom -> {
                 saved = "$oldMode|${s.text()}"
@@ -154,8 +219,9 @@ class ChipControl(
     }
 
     private fun begin() {
+        val m = model ?: return
         phase = Phase.ON
-        send(0, 1, null)
+        send(0, m.customMode, null)
         push(true)
     }
 
@@ -165,7 +231,7 @@ class ChipControl(
         if (phase != Phase.OFF) return true
         phase = Phase.WAITING
         oldMode = s.mode
-        send(0, 1, null)
+        send(0, model!!.customMode, null)
         ask()
         return true
     }
@@ -184,12 +250,12 @@ class ChipControl(
 
     private fun push(all: Boolean) {
         val s = state ?: return
-        val levels = RohmEq.fit(curve, s.rate)
+        val m = model ?: return
+        val levels = m.levels(curve, s)
         val before = sent.takeIf { !all }
-        for (b in 0 until RohmEq.BANDS) {
+        for (b in levels.indices) {
             if (before != null && before[b] == levels[b]) continue
-            send(b + 1, RohmEq.FLAT + levels[b], RohmEq.bytes(s.rate, levels[b].toDouble(), RohmEq.Q, RohmEq.CENTRES[b]))
-            if (before == null) send(b + 17, (RohmEq.Q * 10).roundToInt(), null)
+            m.band(b, levels[b], s, before == null).forEach { send(it.index, it.value, it.filter) }
         }
         sent = levels
     }
@@ -198,13 +264,10 @@ class ChipControl(
     fun disable() {
         if (phase == Phase.WAITING) return giveUp()
         val mode = saved?.substringBefore('|')?.toIntOrNull()
-        val old = saved?.substringAfter('|')?.let { RohmEq.State.fromText(it) }
-        if (phase == Phase.ON && mode != null && old != null) {
-            for (b in 0 until RohmEq.BANDS) {
-                val db = (old.level(b) - RohmEq.FLAT).toDouble()
-                send(b + 1, old.level(b), RohmEq.bytes(state?.rate ?: old.rate, db, old.width(b) / 10.0, RohmEq.CENTRES[b]))
-                send(b + 17, old.width(b), null)
-            }
+        val m = model
+        val old = saved?.substringAfter('|')?.let { m?.fromText(it) }
+        if (phase == Phase.ON && mode != null && old != null && m != null) {
+            m.back(old, state ?: old).forEach { send(it.index, it.value, it.filter) }
             send(0, mode, null)
         }
         phase = Phase.OFF
@@ -248,6 +311,7 @@ object SoundChip {
 
     fun onState(b: ByteArray) {
         val was = on
+        Amplifier.heard(b, type)
         control?.onState(b)
         if (on != was) SoundEngine.chipChanged()
     }
